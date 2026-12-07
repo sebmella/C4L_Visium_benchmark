@@ -1,0 +1,533 @@
+---
+title: "C4L DEG PER LAB | Using Muscat"
+author: "S__M"
+date: "LastCompiled: `r format(Sys.time(), '%d %B, %Y')`"
+output: 
+  html_document:
+    theme: cosmo
+---
+
+```{r setup, include=FALSE}
+# chunk options
+knitr::opts_chunk$set(comment = "")
+# loading required libraries
+library(Seurat)
+library(clustree)
+
+library(UpSetR)
+
+library(scran)
+library(scater)
+library(limma)
+library(muscat)
+library(SingleCellExperiment)
+
+library(tidyr)
+library(dplyr)
+library(tibble)
+library(ggplot2)
+
+
+library(cowplot)
+library(RColorBrewer)
+library(viridis)
+library(gplots)
+library(patchwork)
+library(ggalluvial)
+library(ggrepel)
+library(pheatmap)
+
+library(clusterProfiler)
+library(enrichplot)
+library(org.Mm.eg.db)
+```
+
+---
+
+---
+
+```{r required function, echo=FALSE}
+mod_res_tab <- function(tab){
+  tab$dir <- ifelse(tab$p_adj.loc <= 0.05 & tab$logFC > 0, "UP",
+                       ifelse(tab$p_adj.loc <= 0.05 & tab$logFC < 0, "DN", "not_de"))
+  return(tab)
+}
+```
+
+```{r plotvolcanofunct, echo=FALSE}
+plotVolcano <- function(res_tab, cl = "", lab = ""){
+  # test
+  # print(cl)
+  
+  res_tab_red <- res_tab[res_tab$dir %in% c("UP", "DN"),]
+  
+  
+  if (nrow(res_tab_red) > 40) {
+    res_tab_red <- res_tab[res_tab$dir %in% c("UP", "DN"),]
+    res_tab_red <- res_tab_red[order(res_tab_red$p_adj.loc),]
+    res_tab_red<- do.call(rbind,
+                          lapply(split(res_tab_red, f = res_tab_red$dir), function(tab){
+                            tab <- head(tab[order(tab$p_adj.loc, decreasing = FALSE),], 15)
+                          }
+                          )
+    )
+    
+  }
+  ggplot(res_tab, aes(x = logFC, y = -log10(p_adj.loc)))+
+    geom_point(aes(color = dir), alpha = .5, size = .5)+
+    scale_color_manual(values = c("DN" = "cyan4", "not_de" = "grey20", "UP" = "firebrick1"))+
+    theme_linedraw()+
+    geom_vline(xintercept = c(-1,1), linetype = "dashed", linewidth = .5)+
+    geom_hline(yintercept = -log10(0.05), linetype = "dashed", linewidth = .5)+
+    theme(legend.position = "bottom",
+          panel.grid = element_blank())+
+    geom_text_repel(data = res_tab_red,
+                    aes(label = gene),
+                    box.padding = 0.5,
+                    max.overlaps = Inf,
+                    size = 4)+
+    ggtitle(paste("DEG in region", cl, "in", lab))+
+    theme(plot.title = element_text(size = 12, face = "bold", color = "steelblue4", hjust = .5))+
+    guides(color = guide_legend(override.aes = list(size = 3)))
+}
+```
+
+---
+
+## load seurat object with all samples unfiltered
+
+
+```{r}
+C4LVis_AllRawSO_FiltOutliers <- readRDS("~/Documents/Projets/C4L_Visium_CLEAN/varR/mergedSO/C4LVis_AllRawSO_FiltOutliers_lab_batch_rPCA.rds")
+```
+
+```{r setting colors, include=FALSE}
+# Setting colors
+# labs
+lab_cols <- brewer.pal(n=6, name = "Paired")
+names(lab_cols) <- paste0("L",1:6)
+
+# genotype
+genot_cols <- c("wt" = "deeppink1", 
+                "5xFAD" = "dodgerblue1")
+
+# batch
+batch_cols <- c("b1" = "sienna1", 
+                "b2" = "peachpuff2")
+
+# outliers
+outlier_cols <- c("FALSE" = "grey80","TRUE" = "grey10")
+
+# setting cluster colors
+cl_cols_perRes <- sapply(
+  grep(pattern = "^snn_rpca_res.", colnames(C4LVis_AllRawSO_FiltOutliers@meta.data), value = T),
+  function(res){
+    cols <- colorRampPalette(colors = brewer.pal(n = 9, name = "Set1"))
+    l <- length(levels(C4LVis_AllRawSO_FiltOutliers@meta.data[[res]]))
+    v_cols <- cols(l)
+    names(v_cols) <- levels(C4LVis_AllRawSO_FiltOutliers@meta.data[[res]])
+    return(v_cols)
+  }
+)
+
+manual_annot_cols <- c(
+  "midbrain_1" = "grey25",
+  "cortex" = "#E67326",
+  "hypothalamus" = "lightblue3",
+  "thalamus" = "#40928A",
+  "midbrain_2" = "grey50",
+  "cortex_l1" = "red",
+  "hippocampus" = "hotpink3",
+  "nucleus_accumbens" = "yellow3",
+  "corpus_callosum" = "darkred",
+  "caudaputamen_cc" = "pink",
+  "olfactory_bulb" = "#924965",
+  "choroid_plexus" = "grey5",
+  "VTA" = "indianred",
+  "thalamus_PF" = "lawngreen",
+  "SNr" = "mediumpurple",
+  "GLS_astro" = "navy",
+  "habenula" = "deeppink",
+  "cerebellum"= "bisque3"
+)
+```
+
+```{r setting theme, include=FALSE}
+my_theme <- theme_linedraw() +
+  theme(text = element_text(face = "bold"),
+        panel.grid = element_blank(),
+        plot.title = element_text(hjust = .5))
+```
+
+
+---
+
+# DEG Analysis
+
+## Prep Seurat object
+
+```{r factorize variables}
+## Genotype
+# modify mutant name so it doesn't start with a number
+C4LVis_AllRawSO_FiltOutliers$genotype <- gsub("5xFAD", "m5xFAD",C4LVis_AllRawSO_FiltOutliers$genotype)
+## Make sure genotype is coded with "wt" as the reference level 
+C4LVis_AllRawSO_FiltOutliers$genotype <- factor(C4LVis_AllRawSO_FiltOutliers$genotype, levels = c("wt","m5xFAD"))
+
+## lab
+C4LVis_AllRawSO_FiltOutliers$lab <- factor(C4LVis_AllRawSO_FiltOutliers$lab,
+                                           levels = paste0("L",1:6))
+
+##mouseId
+C4LVis_AllRawSO_FiltOutliers$mouseId <- paste0("m", C4LVis_AllRawSO_FiltOutliers$mouseId)
+C4LVis_AllRawSO_FiltOutliers$mouseId <- factor(C4LVis_AllRawSO_FiltOutliers$mouseId,
+                                               levels = unique(C4LVis_AllRawSO_FiltOutliers$mouseId[order(C4LVis_AllRawSO_FiltOutliers$genotype)])
+                                               )
+
+##batch
+C4LVis_AllRawSO_FiltOutliers$batch <- factor(C4LVis_AllRawSO_FiltOutliers$batch, levels = c("b1", "b2"))
+```
+
+
+
+```{r, message=FALSE, warning=FALSE}
+so_ls <- SplitObject(object = C4LVis_AllRawSO_FiltOutliers,
+                     split.by = "lab")
+```
+
+
+```{r}
+sel_col <- c("orig.ident", "nCount_Spatial", "nFeature_Spatial",
+             "lab", "mouseId", "hemisphere", "batch", "genotype","Strain","Age_weeks", "manual_annot")
+sce_ls <- sapply(
+  so_ls, 
+  function(so){
+    sce <- SingleCellExperiment(
+      assays = list(counts = GetAssayData(so, assay = "Spatial", layer = "counts")),
+      colData = DataFrame(droplevels(so@meta.data[,sel_col]))
+    )
+    return(sce)
+  }, simplify = F
+)
+```
+
+```{r}
+rm(so_ls)
+```
+
+
+```{r}
+head(colData(sce_ls$L1),2)
+```
+
+---
+
+## DS Analysis
+
+### Data Preparation
+
+```{r}
+sce_ls <- lapply(sce_ls, 
+                 function(sce){
+                   (sce <- prepSCE(
+                     x = sce,
+                     kid = "manual_annot",
+                     gid = "genotype",
+                     sid = "orig.ident",
+                     drop = FALSE
+                   ))
+                   return(sce)
+                 }
+)
+```
+
+```{r}
+head(colData(sce_ls$L1),3)
+```
+
+### Aggregating by sample & cluster
+
+```{r}
+pb_cl_sample_ls <- lapply(sce_ls, 
+                          function(sce){
+                            aggregateData(x = sce,
+                                          assay = "counts",
+                                          by = c("cluster_id", "sample_id"),
+                                          fun = "sum")
+                          }
+)
+```
+
+```{r}
+assayNames(pb_cl_sample_ls$L1)
+```
+
+```{r}
+head(pb_cl_sample_ls$L1@assays@data$midbrain_1,2)
+```
+
+## Performing DS analysis per lab
+
+```{r, eval=FALSE}
+MUTvsWT_perLab_muscat_edgeR_DSres_int <- sapply(
+  sort(names(pb_cl_sample_ls)), 
+  function(lab){
+    pb <- pb_cl_sample_ls[[lab]]
+    
+    # preparing design matrix
+    ei <- metadata(pb)$experiment_info
+    # extract batch info from sample name
+    ei$batch <- factor(ifelse(grepl("169", ei$sample_id), "b1", "b2"))
+    # Create design matrix
+    mm <- model.matrix(~ batch + group_id, data = ei) #modelling batch effect
+    rownames(mm) <- ei$sample_id
+    print(mm)
+    
+    # Perform DS analysis
+    cat("Performing DS analysis in lab", lab, "\n")
+    return(
+      pbDS(pb = pb,
+           method = "edgeR",
+           design = mm,
+           coef = ncol(mm),
+           filter = "genes")
+    )
+  },
+  simplify = F, USE.NAMES = T
+)
+```
+
+## Saving results
+
+```{r, eval=FALSE}
+save(MUTvsWT_perLab_muscat_edgeR_DSres_int, file = "~/Documents/Projets/C4L_Visium_CLEAN/varR/deg_test/MUTvsWT_perLab_muscat_edgeR_DSres_int.rdata")
+```
+
+```{r, echo=FALSE}
+load(file = "~/Documents/Projets/C4L_Visium_CLEAN/varR/deg_test/MUTvsWT_perLab_muscat_edgeR_DSres_int.rdata")
+```
+
+<!-- Visualization of the dispersion -->
+
+<!-- ```{r} -->
+<!-- L1cl2_data <- MUTvsWT_perLab_muscat_edgeR_DSres_int$L1$data$midbrain_1 -->
+<!-- ``` -->
+
+<!-- ```{r} -->
+<!-- L1cl2_fit <- MUTvsWT_perLab_muscat_edgeR_DSres_int$L1$fit$midbrain_1 -->
+<!-- ``` -->
+
+<!-- ```{r} -->
+<!-- L1cl2_fit_samples <- L1cl2_fit$samples -->
+<!-- L1cl2_fit_samples$sample <- rownames(L1cl2_fit_samples) -->
+<!-- ggplot(L1cl2_fit_samples, -->
+<!--        aes(x = sample, y = lib.size))+ -->
+<!--   geom_bar(stat = "identity")+ -->
+<!--   ggtitle("Library size in L1 CL2")+ -->
+<!--   theme_linedraw()+ -->
+<!--   theme(panel.grid = element_blank(), -->
+<!--         axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1), -->
+<!--         plot.title = element_text(size = 12, face = "bold", hjust = .5)) -->
+<!-- ``` -->
+
+<!-- ```{r, fig.width=7, fig.height=5, eval=FALSE} -->
+<!-- sapply(paste0("L",1:6), function(lab){ -->
+<!--   sapply(names(MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$fit),  -->
+<!--          function(reg){ -->
+<!--            edgeR::plotQLDisp(MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$fit$midbrain_1,  -->
+<!--                              main = paste(lab, reg, sep = "_")) -->
+<!--          },simplify = F) -->
+<!-- },simplify = F) -->
+
+<!-- ``` -->
+
+## Adding info to results
+
+```{r}
+safe_copy_of_df_red <- list()
+for(lab in names(MUTvsWT_perLab_muscat_edgeR_DSres_int)){
+  for(reg in names(MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD)){
+    safe_copy_of_df_red[[reg]][[lab]] <- mod_res_tab(tab = MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD[[reg]])
+  }
+}
+```
+
+
+```{r}
+for(lab in names(MUTvsWT_perLab_muscat_edgeR_DSres_int)){
+  for(reg in names(MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD)){
+    # cat("lab=", lab,"region=",reg, "\n")
+    res_tab <- MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD[[reg]]
+    res_tab <- mod_res_tab(tab = res_tab)
+    MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD[[reg]] <- res_tab
+  }
+}
+```
+
+Compile results
+
+```{r}
+res_per_cl_perLab <- list()
+for(lab in names(MUTvsWT_perLab_muscat_edgeR_DSres_int)){
+  res_per_cl <- data.frame(row.names = names(MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD))
+  for(reg in names(MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD)){
+    # cat("lab=", l,"cluster=",cl, "\n")
+    res_tab <- MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD[[reg]]
+    sce <- sce_ls[[lab]]
+    res_per_cl[reg, "lab"] <- lab
+    res_per_cl[reg, "brain_region"] <- reg
+    res_per_cl[reg, "NbTested"] <- nrow(res_tab)
+    res_per_cl[reg, "NbFiltOut"] <-  nrow(counts(sce)) - nrow(res_tab)
+    res_per_cl[reg, "Nb_UP"] <-  sum(res_tab$dir == "UP")
+    res_per_cl[reg, "Nb_DN"] <-  sum(res_tab$dir == "DN")
+    res_per_cl[reg, "Nb_not_de"] <-  sum(res_tab$dir == "not_de")
+    res_per_cl_perLab[[lab]] <- res_per_cl
+  }
+}
+```
+
+```{r}
+res_per_cl_perLab_df <- do.call(rbind,res_per_cl_perLab)
+```
+
+```{r}
+DT::datatable(res_per_cl_perLab_df[order(res_per_cl_perLab_df$brain_region),], rownames = F, )
+```
+
+```{r}
+res_per_cl_perLab_df_l <- reshape2::melt(data = res_per_cl_perLab_df, id.vars = c("lab", "brain_region"), variable.name = "dir")
+```
+
+```{r, fig.width=12, fig.height=12}
+ggplot(res_per_cl_perLab_df_l,
+       aes(x = lab, y = value))+
+  geom_bar(aes(fill = dir), stat = "identity")+
+  facet_wrap(~brain_region)+
+  my_theme
+```
+
+
+```{r, fig.width=12, fig.height=12}
+ggplot(res_per_cl_perLab_df_l[res_per_cl_perLab_df_l$dir %in% c("Nb_UP", "Nb_DN"),],
+       aes(x = lab, y = value))+
+  geom_bar(aes(fill = dir), stat = "identity")+
+  facet_wrap(~brain_region, scales = "free_y")+my_theme
+```
+
+
+---
+
+```{r}
+# 1. collect per-lab results in one long table
+res_long <- bind_rows(lapply(names(MUTvsWT_perLab_muscat_edgeR_DSres_int), function(lab) {
+  r <- MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]
+  if (is.null(r)) return(NULL)
+  bind_rows(r$table$group_idm5xFAD, .id = "region") |>
+    mutate(lab = lab,
+           stat = sign(logFC) * -log10(p_val))   # signed, threshold-free
+}))
+```
+
+```{r}
+# 2. pairwise concordance per region
+lab_pairs <- t(combn(sort(unique(res_long$lab)), 2))
+
+concord <- bind_rows(lapply(unique(res_long$region), function(rg) {
+  bind_rows(apply(lab_pairs, 1, function(p) {
+    a <- filter(res_long, region == rg, lab == p[1])
+    b <- filter(res_long, region == rg, lab == p[2])
+    m <- inner_join(a, b, by = "gene", suffix = c(".a", ".b"))
+    if (nrow(m) < 50) return(NULL)
+    sig <- m$p_adj.loc.a < 0.05 | m$p_adj.loc.b < 0.05
+    data.frame(
+      region = rg, lab_a = p[1], lab_b = p[2], n_genes = nrow(m),
+      rho_logFC = cor(m$logFC.a, m$logFC.b, method = "spearman"),
+      rho_stat  = cor(m$stat.a,  m$stat.b,  method = "spearman"),
+      n_sig_either = sum(sig),
+      sign_conc = if (sum(sig) > 0)
+        mean(sign(m$logFC.a[sig]) == sign(m$logFC.b[sig])) else NA,
+      jaccard = sum(m$p_adj.loc.a < .05 & m$p_adj.loc.b < .05) /
+                max(1, sum(m$p_adj.loc.a < .05 | m$p_adj.loc.b < .05))
+    )
+  }))
+}))
+```
+
+```{r}
+# 3. flag same-mouse-set pairs vs cross-set pairs
+same_set <- list(c("L1","L2"), c("L3","L4"), c("L5","L6"))
+concord$pair_type <- ifelse(
+  mapply(function(a, b) any(sapply(same_set, function(s) all(c(a, b) %in% s))),
+         concord$lab_a, concord$lab_b),
+  "same mice", "different mice")
+```
+
+
+```{r}
+# 4. summary plot
+ggplot(concord, aes(x = region, y = rho_stat, 
+                    colour = pair_type)) +
+  geom_point(position = position_dodge(0.5)) +
+  coord_flip() + 
+  labs(y = "Spearman rho (signed -log10 p)", colour = NULL)+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"))
+  
+```
+
+---
+
+## Volcanoplot in cortex
+
+```{r}
+cortex_volcano_ls <- sapply(paste0("L",1:6), 
+                            function(lab){
+                              plotVolcano(
+                                res_tab = MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD$cortex,
+                                cl = "cortex",
+                                lab = lab
+                              )
+                            }, simplify = F)
+```
+
+
+```{r, fig.width=12, fig.height=10}
+wrap_plots(cortex_volcano_ls, ncol = 3)
+```
+
+
+```{r}
+cortex_up_genes_lfc1 <- sapply(paste0("L",1:6), 
+                               function(lab){
+                                 MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD$cortex |> 
+                                   filter(dir == "UP" & logFC > 1) |> 
+                                   pull(gene)
+                               }
+)
+```
+
+```{r, fig.width=12, fig.height=6}
+upset(
+  fromList(cortex_up_genes_lfc1), nsets = length(cortex_up_genes_lfc1), order.by = "freq"
+)
+```
+
+---
+
+<details>
+
+  <summary>**SessionInfo**</summary>
+  
+```{r, echo=FALSE}
+sessionInfo()
+```
+
+</details>
+    
+
+
+
+
+
+
+
+

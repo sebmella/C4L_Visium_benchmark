@@ -1,0 +1,378 @@
+---
+title: "C4L Visium mice distribution in participating labs"
+author: "S__M"
+date: "LastCompiled: `r format(Sys.time(), '%d %B, %Y')`"
+output: 
+  html_document:
+    code_folding: hide
+    theme: cosmo
+---
+
+```{r setup, include=FALSE}
+# chunk options
+knitr::opts_chunk$set(comment = "", warning = F, message = F)
+# loading required libraries  
+library(Seurat)
+library(dplyr)
+library(ggplot2)
+library(cowplot)
+library(RColorBrewer)
+library(viridis)
+library(patchwork)
+library(ggrepel)
+library(pheatmap)
+library(GGally)
+
+```
+
+---
+
+**Mice distribution in the different participating labs**
+
+---
+
+## Loading Seurat Object containing all samples
+
+```{r setting directory}
+project_dir <- "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/"
+var_dir <- paste0(project_dir, "varR/mergedSO/")
+```
+
+```{r load so}
+load(file = paste0(var_dir, "C4LVis_AllRawSO_FiltOutliers", ".Rdata"))
+```
+
+```{r}
+# small modification in mouseId so it doesn't start with a number
+C4LVis_AllRawSO_FiltOutliers$mouseId <- paste0("m", C4LVis_AllRawSO_FiltOutliers$mouseId)
+```
+
+```{r setting colors, echo=F}
+# Setting colors
+# labs
+lab_cols <- brewer.pal(n=6, name = "Paired")
+names(lab_cols) <- paste0("L",1:6)
+
+# genotype
+genot_cols <- c("wt" = "deeppink1", 
+                "5xFAD" = "dodgerblue1")
+
+# batch
+batch_cols <- c("b1" = "sienna1", 
+                "b2" = "peachpuff2")
+
+# outliers
+outlier_cols <- c("FALSE" = "grey80","TRUE" = "grey10")
+
+# tested factors
+factor_cols <- c("batch" = "steelblue4", 
+                 "lab" = "slategray2", 
+                 "mouseId" = "coral1", 
+                 "Genotype" = "darkseagreen", 
+                 "Residuals" = "grey90",
+                 "Age" = "pink1")
+
+# mouseId
+mouseId_cols <- colorRampPalette(colors = brewer.pal(n = 9,name = "YlOrBr"))(length(unique(C4LVis_AllRawSO_FiltOutliers$mouseId)))
+names(mouseId_cols) <- unique(C4LVis_AllRawSO_FiltOutliers$mouseId)
+
+# age
+age_cols <- brewer.pal(n = length(unique(C4LVis_AllRawSO_FiltOutliers$Age_weeks)),name = "BuPu")
+names(age_cols) <- sort(unique(C4LVis_AllRawSO_FiltOutliers$Age_weeks))
+
+# setting cluster colors
+cl_cols_perRes <- sapply(
+  grep(pattern = "^snn_rpca_res.", colnames(C4LVis_AllRawSO_FiltOutliers@meta.data), value = T),
+  function(res){
+    cols <- colorRampPalette(colors = brewer.pal(n = 9, name = "Set1"))
+    l <- length(levels(C4LVis_AllRawSO_FiltOutliers@meta.data[[res]]))
+    v_cols <- cols(l)
+    names(v_cols) <- levels(C4LVis_AllRawSO_FiltOutliers@meta.data[[res]])
+    return(v_cols)
+  }
+)
+
+manual_annot_cols <- unname(cl_cols_perRes$snn_rpca_res.0.1)
+names(manual_annot_cols) <- levels(C4LVis_AllRawSO_FiltOutliers$manual_annot)
+manual_annot_cols["midbrain"] <- "lavenderblush3"
+manual_annot_cols["cortex"] <- "coral1"
+manual_annot_cols["hypothalamus"] <- "dodgerblue1"
+manual_annot_cols["habenula"] <- "deeppink1"
+manual_annot_cols["hippocampus"] <- "firebrick1"
+manual_annot_cols["corpus_callosum"] <- "darkblue"
+```
+
+---
+
+## Mice distribution in labs
+
++ Batch not highlighted
+
+```{r, fig.height=6}
+as.data.frame(
+  table("mouseId" = C4LVis_AllRawSO_FiltOutliers$mouseId,
+        "lab" = C4LVis_AllRawSO_FiltOutliers$lab)
+)  |>
+  ggplot(aes(x = lab, y = mouseId))+
+  geom_point(aes(size = Freq!=0, fill = mouseId), shape = 21, stroke = 1.25)+
+  scale_size_manual(values = c("FALSE" = -1, "TRUE" = 8))+
+  scale_fill_manual(values = mouseId_cols)+
+  guides(size = "none", 
+         fill = "none",
+         shape = "none")+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold", size = 14),
+        panel.grid = element_line(linetype = "dashed", linewidth = 2))+
+  coord_equal()
+```
+
+
+## Mice distribution in labs
+
++ Color-coded by genotype
+
+```{r, fig.height=6}
+mouse_repartition_simple <- C4LVis_AllRawSO_FiltOutliers@meta.data |> 
+  mutate(
+    group = ifelse(lab %in% c("L1", "L2"), "P1",
+                   ifelse(lab %in% c("L3", "L4"), "P2", "P3"))
+  )|> 
+  distinct(lab, mouseId, genotype, group) |> 
+  ggplot(aes(x = lab, y = mouseId))+
+  geom_point(aes(fill = genotype, shape = group), size = 7)+
+  scale_fill_manual(values = genot_cols)+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold", size = 14),
+        panel.grid = element_line(linetype = "dashed", linewidth = .5))+
+  scale_shape_manual(values = c(P1= 21, P2 = 22, P3 = 23),
+                     name = "pair")+
+  coord_fixed()+
+  guides(
+    fill = guide_legend(override.aes = list(shape = 21)),
+    shape = guide_legend(override.aes = list(fill = "grey70"))
+  )
+mouse_repartition_simple
+```
+```{r, eval=FALSE}
+ggsave(plot = mouse_repartition_simple,filename = "~/Documents/Projets/C4L_Visium_CLEAN/paper/fig_from_R_for_paper/mouse_repartion_simple.png",
+       width = 4, height = 6, units = "in")
+```
+
+
+```{r, fig.height=6}
+as.data.frame(
+  table("mouseId" = C4LVis_AllRawSO_FiltOutliers$mouseId,
+        "lab" = C4LVis_AllRawSO_FiltOutliers$lab)
+)  |>
+  ggplot(aes(x = lab, y = mouseId))+
+  geom_point(aes(size = Freq!=0, fill = mouseId), shape = 21, stroke = 1.25)+
+  scale_size_manual(values = c("FALSE" = -1, "TRUE" = 8))+
+  scale_fill_manual(values = mouseId_cols)+
+  guides(size = "none", 
+         fill = "none",
+         shape = "none")+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold", size = 14),
+        panel.grid = element_line(linetype = "dashed", linewidth = 2))+
+  coord_equal()
+```
+
++ Batch highlighted
+
+```{r, fig.height=6}
+as.data.frame(
+  table("mouseId" = C4LVis_AllRawSO_FiltOutliers$mouseId,
+        "lab" = C4LVis_AllRawSO_FiltOutliers$lab)
+) |> 
+  mutate(
+    batch = ifelse(grepl(pattern = "169", .data[["mouseId"]]), "b1", "b2")
+    ) |>
+  ggplot(aes(x = lab, y = mouseId))+
+  geom_point(aes(size = Freq!=0, fill = mouseId, shape = batch), stroke = 1.25)+
+  scale_size_manual(values = c("FALSE" = -1, "TRUE" = 8))+
+  scale_fill_manual(values = mouseId_cols)+
+  scale_shape_manual(values = c("b1" = 22, "b2" = 23)) +
+  guides(size = "none", 
+         fill = "none",
+         shape = "none")+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold", size = 14),
+        panel.grid = element_line(linetype = "dashed", linewidth = 2))+
+  coord_equal()
+```
+
+---
+
+## More info
+
+```{r, fig.width=12, fig.height=9}
+mouse_repartion_complete <- C4LVis_AllRawSO_FiltOutliers@meta.data |> 
+  group_by(lab, mouseId, batch, genotype, Strain, Age_weeks) |> 
+  distinct(lab, mouseId, batch, genotype, Strain, Age_weeks) |> 
+  mutate("lot" = ifelse(lab == "L6", "lot2", "lot1")) |> 
+  ggplot(
+    aes(x = lab, y = mouseId)
+  )+
+  geom_point(
+    aes(size = as.factor(Age_weeks),
+        shape = lot,
+        fill = lab)
+  )+
+  facet_grid(genotype+Strain~batch, scale = "free_y", space = "free_y")+
+  scale_size_manual(values = c("32.3" = 2,
+                               "35.9" = 4,
+                               "37.4" = 6,
+                               "37.6" = 8,
+                               "39.1" = 10),
+                    name = "Age (weeks)")+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"),
+        strip.text = element_text(size = 18),
+        panel.grid = element_line(linewidth = .25),
+        axis.text = element_text(size = 14))+
+  scale_fill_manual(values = lab_cols)+
+  scale_shape_manual(values = c("lot1" = 21, "lot2" = 23))+
+  guides(fill = "none")
+mouse_repartion_complete
+```
+
+```{r, eval=FALSE, include=F}
+ggsave(plot = mouse_repartion_complete,
+       filename  = "~/Documents/Projets/C4L_Visium_CLEAN/paper/fig_from_R_for_paper/mouse_repartion_complete.png",
+       width = 10, height = 10, units = "in")
+
+```
+
+
++ **_5xFAD_ mice age:**   
+All four mice from batch #1 are of same age (35.9 weeks).   
+In batch #2 1 mouse is 37.6 weeks old, the other is 39.1 weeks old
+
++ **_wt_ mice age:**   
+All 6 wt mice are from batch #2, their age range from 32.3 to 37.6
+
+**Figure Distribution of mice across laboratories, genotypes, genetic background, dissection batches, and age.**
+
+Twelve mice were used in this study: six wild-type (wt, control) mice and six mice carrying a mutation establishing an Alzheimer's disease model (5xFAD). Mice were distributed such that each participating laboratory received sections from four control mice and four mutant mice.    
+The figure shows the allocation of individual mice (identified by mouseId) across laboratories, indicating the dissection batch (b1, b2), the genotype of each mouse, and, through the size of each point, the age of the mouse at the time of dissection (in weeks). Laboratories were organized in pairs, with each pair receiving sections from the same set of mice: L1 and L2, L3 and L4, and L5 and L6. Mutant mice were unevenly split across the two dissection batches depending on the laboratory pair: the L1–L2 and L3–L4 pairs each received three batch-1 and one batch-2 mutant mice, whereas the L5–L6 pair received two mutant mice from each batch. All wild-type mice originated from batch 2; no wild-type mice were processed in batch 1.
+Mouse age at dissection ranged from approximately 32 to 39 weeks across the cohort. Most animals fell within a comparatively narrow window (roughly 35–38 weeks) regardless of genotype or batch, with two notable exceptions: mouse m2443 (wt, batch 2) was markedly younger than the rest of the cohort (~32 weeks), while mouse m2441 (5xFAD, batch 2) was the oldest animal used (~39 weeks). Because age is a property of the mouse rather than of the laboratory, it is held constant across all laboratories within a given lab pair (e.g., m2443 contributes the same age value to both L1 and L2).
+
+**Important notes on design considerations / limitations**
+
++ **Batch–genotype confound.** 
+
+Because all wild-type mice were processed in a single dissection batch (b2), genotype and batch are not fully crossed in this design: batch-1 samples are exclusively mutant, with no wild-type counterpart processed on the same day. Consequently, any batch-associated technical variability (e.g., dissection date, reagent lot, operator) cannot be formally disentangled from genotype effects for batch-1-derived samples, and should be considered when interpreting genotype comparisons that draw on batch-1 material.
+
++ **Uneven batch composition across laboratory pairs.**
+Although each laboratory pair (L1–L2, L3–L4, L5–L6) received sections from an identical set of mice, the batch composition of the mutant group differed between pairs: the L1–L2 and L3–L4 pairs were predominantly represented by batch-1 mutant mice (3 of 4), whereas the L5–L6 pair received an even split between batches (2 of 4). Any residual batch effect could therefore contribute differentially to inter-laboratory comparisons, particularly when contrasting the L5–L6 pair with the other two.
+
++ **Incomplete coverage of mice across laboratory pairs.**
+Each batch-1 mutant mouse contributed sections to only two of the three laboratory pairs (e.g., mouse m1695 was represented in the L1–L2 and L3–L4 pairs but not in L5–L6), following a balanced incomplete block design. As a result, inter-laboratory reproducibility for any single mouse can only be assessed across two of the three pairs, not all six laboratories simultaneously.
+
++ **Age heterogeneity and outlier animals.**
+While most mice were of similar age at dissection (~35–38 weeks), two individuals deviate from this range: m2443 (wt) was notably younger and m2441 (5xFAD) was notably older than the rest of the cohort. Since age is a known contributor to AD-related pathology and to general physiological/molecular variability in mice, these two animals introduce an additional, uncontrolled source of variation for the L1–L2 and L5–L6 laboratory pairs specifically (the pairs that received sections from m2443 and m2441, respectively). This age variability is not evenly distributed across genotypes or lab pairs and should be considered a potential confounder when interpreting results from these mice, independent of the batch and genotype effects noted above.
+
++ **Sample size.**
+With four mice per genotype per laboratory, statistical power to detect subtle genotype × laboratory interactions within this dataset is limited; conclusions on cross-laboratory reproducibility should be interpreted with this constraint in mind.
+
+---
+
+More on Age effect:
+Age at dissection was largely homogeneous across the cohort, with most animals clustering between approximately 35 and 38 weeks (corresponding to the three intermediate point sizes in the legend: 35.9, 37.4, and 37.6 weeks). This clustering held regardless of genotype, batch, or laboratory pair — that is, wild-type and mutant mice, as well as batch-1 and batch-2 mice, were broadly comparable in age, which limits the extent to which age alone could systematically bias genotype or batch comparisons across the dataset as a whole.
+Two mice, however, depart from this pattern and stand out from the rest of the cohort. Mouse m2443 (wt, batch 2) was substantially younger than all other animals (~32.3 weeks, the smallest point size), while mouse m2441 (5xFAD, batch 2) was the oldest mouse in the study (~39.1 weeks, the largest point size). These two mice sit at opposite ends of the age distribution and are visually distinguishable from the rest of the cohort by the marked difference in point size. Because age can influence AD-related phenotypes as well as general molecular and physiological readouts in mice, these two animals represent isolated sources of age-related variability rather than a distribution-wide effect — but one that is not shared by any other mouse of the same genotype or batch, making it harder to distinguish age effects from individual (mouse-specific) variability for these two cases specifically.
+It is also worth noting that age is an intrinsic property of the mouse, fixed at the time of dissection, and not something that varies by laboratory. As a result, when a given mouse contributes sections to multiple laboratories within the same pair, its age value is identical across those laboratories. For instance, mouse m2443 was distributed to both L1 and L2, and both laboratories therefore received tissue from a mouse of the same (younger) age. This means that age-related variability, where present, is expected to affect both members of a laboratory pair equally and cannot by itself explain any differences observed between the two laboratories in a pair. It could, however, contribute to differences observed between laboratory pairs, if the pairs happen to differ in which mice (and therefore which ages) they received — which is the case here, since m2443 and m2441 are each restricted to a single laboratory pair (L1–L2 and L5–L6, respectively).
+
+---
+
+## Clusters projected on histological slide | per lab
+
+```{r fig.width=12, fig.height=6}
+for(m in unique(C4LVis_AllRawSO_FiltOutliers$lab)){
+  print(
+    C4LVis_AllRawSO_FiltOutliers@meta.data |> 
+      filter(lab == m) |> 
+      ggplot(aes(x = x_or_scaled, y = y_or_scaled))+
+      geom_point(aes(colour = snn_rpca_res.0.1), size = .7)+
+      coord_fixed()+
+      scale_color_manual(values = cl_cols_perRes$snn_rpca_res.0.1)+
+      labs(title = m)+
+      theme_linedraw()+
+      theme(strip.text = element_text(size = 14, face = "bold"),
+            axis.title = element_blank(),
+            axis.text = element_blank(),
+            axis.ticks = element_blank(),
+            panel.grid = element_blank(),
+            plot.title = element_text(size = 16, hjust = .5, colour = "dodgerblue4", face = "bold"))+
+      facet_wrap(~genotype+mouseId, ncol = 4)+
+      guides(colour = guide_legend(override.aes = list(size = 5)))
+  )
+}
+```
+
+
+## Manual annotation projected on histological slide | per lab
+
+```{r fig.width=12, fig.height=6}
+for(m in unique(C4LVis_AllRawSO_FiltOutliers$lab)){
+  print(
+    C4LVis_AllRawSO_FiltOutliers@meta.data |> 
+      filter(lab == m) |> 
+      ggplot(aes(x = x_or_scaled, y = y_or_scaled))+
+      geom_point(aes(colour = manual_annot), size = .7)+
+      coord_fixed()+
+      scale_color_manual(values = manual_annot_cols)+
+      labs(title = m)+
+      theme_linedraw()+
+      theme(strip.text = element_text(size = 14, face = "bold"),
+            axis.title = element_blank(),
+            axis.text = element_blank(),
+            axis.ticks = element_blank(),
+            panel.grid = element_blank(),
+            plot.title = element_text(size = 16, hjust = .5, colour = "dodgerblue4", face = "bold"))+
+      facet_wrap(~genotype+mouseId, ncol = 4)+
+      guides(colour = guide_legend(override.aes = list(size = 5)))
+  )
+}
+```
+
+```{r, fig.width=12, fig.height=20, fig.align='center'}
+C4LVis_AllRawSO_FiltOutliers@meta.data |> 
+  mutate(mouseId = factor(mouseId, levels = unique(mouseId[order(mouseId,genotype)]))) |> 
+  ggplot(aes(x = x_or_scaled, y = y_or_scaled))+
+  geom_point(aes(colour = manual_annot), size = .5)+
+  coord_fixed()+
+  scale_color_manual(values = manual_annot_cols)+
+  theme_linedraw()+
+  theme(strip.text = element_text(size = 14, face = "bold"),
+        axis.title = element_blank(),
+        axis.text = element_blank(),
+        axis.ticks = element_blank(),
+        panel.grid = element_blank(),
+        plot.title = element_text(size = 16, hjust = .5, colour = "dodgerblue4", face = "bold"))+
+  coord_fixed()+
+  facet_grid(mouseId~lab)+
+  guides(colour = guide_legend(override.aes = list(size = 5)))
+```
+
+
+
+---
+
+<details>
+
+  <summary>**SessionInfo**</summary>
+  
+```{r, echo=FALSE}
+sessionInfo()
+```
+
+</details>
+    
+
+
+
+
+
+
+
+

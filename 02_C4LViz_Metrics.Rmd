@@ -1,0 +1,449 @@
+---
+title: "C4L Visium | Basic Metrics"
+author: "S__M"
+date: "LastCompiled: `r format(Sys.time(), '%d %B, %Y')`"
+output: 
+  html_document:
+    code_folding: hide
+    theme: cosmo
+---
+
+```{r setup, include=FALSE}
+# chunk options
+knitr::opts_chunk$set(comment = "")
+# loading required libraries
+library(Seurat)
+
+library(scuttle)
+
+library(dplyr)
+library(ggplot2)
+library(cowplot)
+library(RColorBrewer)
+library(viridis)
+library(gplots)
+library(patchwork)
+library(reshape2)
+library(ggalluvial)
+library(ggrepel)
+```
+
+---
+
+**Visualization of basic metrics (nUMIs, nb of detected genes, nb of spots...) across all samples**
+
+---
+
+
+## loading individual Seurat objects store them in a list
+
+```{r setting directory, echo=FALSE}
+project_dir <- "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/"
+var_dir <- paste0(project_dir, "varR/individualSO/")
+```
+
+```{r}
+so_files <- list.files(path = var_dir)
+```
+
+```{r load sos}
+so_ls <- sapply(so_files,
+                function(sof){
+                  mget(load(paste0(var_dir, sof)))
+                }, USE.NAMES = F)
+```
+
+## Extract meta.data and combine  into a single data frame
+
+```{r combine meta.data}
+metaD_df <- do.call(rbind, 
+                    sapply(so_ls, function(so){return(so@meta.data)}, simplify = F, USE.NAMES = T))
+```
+
+```{r}
+metaD_df$mouseId.genotype <- paste(metaD_df$mouseId, 
+                                   metaD_df$genotype,
+                                   sep = ".")
+```
+
+
+```{r setting colors}
+# Setting colors
+# labs
+lab_cols <- brewer.pal(n=6, name = "Paired")
+names(lab_cols) <- paste0("L",1:6)
+
+# genotype
+genot_cols <- c("wt" = "deeppink1", 
+                "5xFAD" = "dodgerblue1")
+
+# batch
+batch_cols <- c("b1" = "sienna1", 
+                "b2" = "peachpuff2")
+
+# outliers
+outlier_cols <- c("FALSE" = "grey80","TRUE" = "grey10")
+```
+
+---
+
+## nUMI distribution
+
+### Organized by Lab
+
+```{r, echo=FALSE, eval=FALSE}
+table(metaD_df$nCount_Spatial>0)
+```
+
+```{r, fig.width=12, fig.height=6}
+ggplot(metaD_df[metaD_df$nCount_Spatial>0,],
+       aes(x=orig.ident, y = nCount_Spatial))+
+  geom_jitter(height = 0, width = .2, size = .1, aes(color = umi_outlier))+
+  geom_boxplot(outliers = F, width = .3)+
+  facet_wrap(~lab, ncol = 6, scale = "free_x")+
+  scale_y_log10()+
+  theme_linedraw()+
+  theme(strip.text = element_text(size = 16, face = "bold"),
+        axis.text.x = element_text(angle = 90, hjust = 1, vjust = .5),
+        panel.grid.major.x = element_blank(),
+        axis.text = element_text(face = "bold"),
+        legend.position = "bottom")+
+  scale_color_manual(values = outlier_cols)+
+  guides(colour = guide_legend(override.aes = list(size = 3)))
+```
+
+
+## Visualization of the 3xMADS UMI outliers on the histological slide
+
+```{r, fig.width=12, fig.height=12}
+umiMADSx3onSlide <- ggplot(
+  data = metaD_df,
+       aes(x = coordXcorr, y = coordYcorr))+
+  geom_point(size = .1, aes(colour = umi_outlier))+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.text = element_blank(),
+        axis.title = element_blank(),
+        axis.ticks = element_blank(),
+        strip.text = element_text(size = 14, face = "bold"))+
+  coord_fixed()+
+  facet_wrap(~orig.ident, ncol = 8)+
+  scale_color_manual(values = outlier_cols)+
+  guides(colour = 'none')
+
+umiMADSx3onSlide
+```
+
+```{r, fig.width=12, fig.height=6}
+ggplot(metaD_df[metaD_df$nCount_Spatial>0,],
+       aes(x=orig.ident, y = nCount_Spatial))+
+  geom_jitter(height = 0, width = .2, size = .1, aes(color = umi_outlier_5xMADS))+
+  geom_boxplot(outliers = F, width = .3)+
+  facet_wrap(~lab, ncol = 6, scale = "free_x")+
+  scale_y_log10()+
+  theme_linedraw()+
+  theme(strip.text = element_text(size = 16, face = "bold"),
+        axis.text.x = element_text(angle = 90, hjust = 1, vjust = .5),
+        panel.grid.major.x = element_blank(),
+        axis.text = element_text(face = "bold"),
+        legend.position = "bottom")+
+  scale_color_manual(values = outlier_cols)+
+  guides(colour = guide_legend(override.aes = list(size = 3)))
+```
+
+## Visualization of the 5xMADS UMI outliers on the histological slide
+
+```{r, fig.width=12, fig.height=12}
+umiMADSx5onSlide <- ggplot(
+  data = metaD_df,
+       aes(x = coordXcorr, y = coordYcorr))+
+  geom_point(size = .1, aes(colour = umi_outlier_5xMADS))+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.text = element_blank(),
+        axis.title = element_blank(),
+        axis.ticks = element_blank(),
+        strip.text = element_text(size = 14, face = "bold"))+
+  coord_fixed()+
+  facet_wrap(~orig.ident, ncol = 8)+
+  scale_color_manual(values = outlier_cols)+
+  guides(colour = 'none')
+
+umiMADSx5onSlide
+```
+
+
+## nGene distribution
+
+### Organized by Lab
+
+```{r, echo=FALSE, eval=FALSE}
+table(metaD_df$nFeature_Spatial>0)
+```
+
+```{r, fig.width=12, fig.height=6}
+ggplot(metaD_df[metaD_df$nFeature_Spatial>0,],
+       aes(x=orig.ident, y = nFeature_Spatial))+
+  geom_jitter(height = 0, width = .2, size = .1, aes(color = gene_outlier))+
+  geom_boxplot(outliers = F, width = .3)+
+  facet_wrap(~lab, ncol = 6, scale = "free_x")+
+  scale_y_log10()+
+  theme_linedraw()+
+  theme(strip.text = element_text(size = 16, face = "bold"),
+        axis.text.x = element_text(angle = 90, hjust = 1, vjust = .5),
+        panel.grid.major.x = element_blank(),
+        axis.text = element_text(face = "bold"), 
+        legend.position = "bottom")+
+  scale_color_manual(values = outlier_cols)+
+  guides(colour = guide_legend(override.aes = list(size = 3)))
+```
+
+
+## Visualization of the 3xMADS nGenes outliers on the histological slide
+
+```{r, fig.width=12, fig.height=12}
+geneMADSx3onSlide <- ggplot(
+  data = metaD_df,
+       aes(x = coordXcorr, y = coordYcorr))+
+  geom_point(size = .1, aes(colour = gene_outlier))+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.text = element_blank(),
+        axis.title = element_blank(),
+        axis.ticks = element_blank(),
+        strip.text = element_text(size = 14, face = "bold"))+
+  coord_fixed()+
+  facet_wrap(~orig.ident, ncol = 8)+
+  scale_color_manual(values = outlier_cols)+
+  guides(colour = 'none')
+
+geneMADSx3onSlide
+```
+
+**The 3xMADS threshold used to identify outliers based on the number of detected genes appears to be too strict, since in many cases (L6_2443_B, L5_2441_A…), a large portion of the corpus callosum is classified as an outlier. However, we know that this region is rich in oligodendrocytes and that this cell type has a lower number of detected genes than other cell types in the brain. The graphs below show the distribution of 5xMADS nGenes outliers, where we can observe that the corpus callosum is not considered an outlier. Consequently, the threshold for outliers can be set to 5 times the MAD rather than 3 times.**
+
+
+```{r, fig.width=12, fig.height=6}
+ggplot(metaD_df[metaD_df$nFeature_Spatial>0,],
+       aes(x=orig.ident, y = nFeature_Spatial))+
+  geom_jitter(height = 0, width = .2, size = .1, aes(color = gene_outlier_5xMADS))+
+  geom_boxplot(outliers = F, width = .3)+
+  facet_wrap(~lab, ncol = 6, scale = "free_x")+
+  scale_y_log10()+
+  theme_linedraw()+
+  theme(strip.text = element_text(size = 16, face = "bold"),
+        axis.text.x = element_text(angle = 90, hjust = 1, vjust = .5),
+        panel.grid.major.x = element_blank(),
+        axis.text = element_text(face = "bold"), 
+        legend.position = "bottom")+
+  scale_color_manual(values = outlier_cols)+
+  guides(colour = guide_legend(override.aes = list(size = 3)))
+```
+
+## Visualization of the 5xMADS nGenes outliers on the histological slide
+
+```{r, fig.width=12, fig.height=12}
+umiMADSx5onSlide <- ggplot(
+  data = metaD_df,
+       aes(x = coordXcorr, y = coordYcorr))+
+  geom_point(size = .1, aes(colour = gene_outlier_5xMADS))+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.text = element_blank(),
+        axis.title = element_blank(),
+        axis.ticks = element_blank(),
+        strip.text = element_text(size = 14, face = "bold"))+
+  coord_fixed()+
+  facet_wrap(~orig.ident, ncol = 8)+
+  scale_color_manual(values = outlier_cols)+
+  guides(colour = 'none')
+
+umiMADSx5onSlide
+```
+
+
+**Selecting outliers in gene count using the 5xMADS method consistently identifies peripheral areas (which may have dried out), while preserving regions of the brain that naturally express few genes.**
+
+```{r}
+table("umi_outlier" = metaD_df$umi_outlier,
+      "gene_outlier" =metaD_df$gene_outlier)
+```
+
+```{r}
+table("umi_outlier" = metaD_df$umi_outlier_5xMADS,
+      "gene_outlier" =metaD_df$gene_outlier_5xMADS)
+```
+
+```{r}
+table("umi_outlier" = metaD_df$umi_outlier,
+      "gene_outlier" =metaD_df$gene_outlier_5xMADS)
+```
+---
+
+**All graph below are using the 5xMADS outlier selection (both umi and nGene)**
+
+## nUMI distribution organized by Mouse
+
+```{r, fig.width=12, fig.height=9}
+ggplot(metaD_df[metaD_df$nCount_Spatial>0,],
+       aes(x=orig.ident, y = nCount_Spatial))+
+  geom_jitter(height = 0, width = .2, size = .1, aes(color = umi_outlier_5xMADS))+
+  geom_boxplot(outliers = F, width = .3)+
+  facet_wrap(~mouseId.genotype, ncol = 6, scale = "free_x")+
+  scale_y_log10()+
+  theme_linedraw()+
+  theme(strip.text = element_text(size = 16, face = "bold"),
+        axis.text.x = element_text(angle = 90, hjust = 1, vjust = .5),
+        panel.grid.major.x = element_blank(),
+        axis.text = element_text(face = "bold"),
+        legend.position = "bottom")+
+  scale_color_manual(values = outlier_cols)+
+  guides(colour = guide_legend(override.aes = list(size = 3)))
+```
+
+
+## nGene distribution organized by Mouse
+
+```{r, fig.width=12, fig.height=9}
+ggplot(metaD_df[metaD_df$nFeature_Spatial>0,],
+       aes(x=orig.ident, y = nFeature_Spatial))+
+  geom_jitter(height = 0, width = .2, size = .1, aes(color = gene_outlier_5xMADS))+
+  geom_boxplot(outliers = F, width = .3)+
+  facet_wrap(~mouseId.genotype, ncol = 6, scale = "free_x")+
+  scale_y_log10()+
+  theme_linedraw()+
+  theme(strip.text = element_text(size = 16, face = "bold"),
+        axis.text.x = element_text(angle = 90, hjust = 1, vjust = .5),
+        panel.grid.major.x = element_blank(),
+        axis.text = element_text(face = "bold"),
+        legend.position = "bottom")+
+  scale_color_manual(values = outlier_cols)+
+  guides(colour = guide_legend(override.aes = list(size = 3)))
+```
+
+
+## nUMI distribution organized by Batch
+
+```{r}
+umib1_median <- median(metaD_df$nCount_Spatial[metaD_df$batch=="b1"])
+umib2_median <- median(metaD_df$nCount_Spatial[metaD_df$batch=="b2"])
+```
+
+
+```{r, fig.width=12, fig.height=6}
+ggplot(metaD_df[metaD_df$nCount_Spatial>0,],
+       aes(x=orig.ident, y = nCount_Spatial))+
+  geom_jitter(height = 0, width = .2, size = .1, aes(color = umi_outlier_5xMADS))+
+  geom_boxplot(outliers = F, width = .3)+
+  facet_grid(.~batch, scale = "free_x", space = "free_x")+
+  scale_y_log10()+
+  theme_linedraw()+
+  theme(strip.text = element_text(size = 16, face = "bold"),
+        axis.text.x = element_text(angle = 90, hjust = 1, vjust = .5),
+        panel.grid.major.x = element_blank(),
+        axis.text = element_text(face = "bold"), 
+        legend.position = "bottom")+
+  scale_color_manual(values = outlier_cols)+
+  geom_hline(yintercept = c(umib1_median, umib2_median), linetype = "dashed", color = c("dodgerblue4"))+
+  guides(colour = guide_legend(override.aes = list(size = 3)))
+```
+
+
+**The 2 blue lines indicate the median for batch1 (`r format(umib1_median, big.mark = " ", scientific = FALSE)`) and for batch2 (`r format(umib2_median, big.mark = " ", scientific = FALSE)`)**
+
+---
+
+## Visualization with violin plot
+
+### nUMI distribution organized by lab
+
+```{r, fig.width=12, fig.height=5}
+ggplot(metaD_df[metaD_df$nCount_Spatial>0,],
+       aes(x = orig.ident, y = nCount_Spatial))+
+  geom_violin(aes(fill = batch), color = "black", linewidth = .2)+
+  geom_boxplot(outliers = F, width = .2)+
+  scale_y_log10()+
+  theme_linedraw()+
+  theme(strip.text = element_text(size = 16, face = "bold"),
+        axis.text.x = element_text(angle = 90, hjust = 1, vjust = .5),
+        panel.grid.major.x = element_blank(),
+        axis.text = element_text(face = "bold"),
+        legend.position = "bottom")+
+  facet_grid(.~lab, scale = "free")+
+  scale_fill_manual(values = batch_cols)
+```
+
+---
+
+
+## nGene distribution organized by Batch
+
+```{r}
+geneb1_median <- median(metaD_df$nFeature_Spatial[metaD_df$batch=="b1"])
+geneb2_median <- median(metaD_df$nFeature_Spatial[metaD_df$batch=="b2"])
+```
+
+```{r, fig.width=12, fig.height=6}
+ggplot(metaD_df[metaD_df$nCount_Spatial>0,],
+       aes(x=orig.ident, y = nFeature_Spatial))+
+  geom_jitter(height = 0, width = .2, size = .1, aes(color = gene_outlier_5xMADS))+
+  geom_boxplot(outliers = F, width = .3)+
+  facet_grid(.~batch, scale = "free_x", space = "free_x")+
+  scale_y_log10()+
+  theme_linedraw()+
+  theme(strip.text = element_text(size = 16, face = "bold"),
+        axis.text.x = element_text(angle = 90, hjust = 1, vjust = .5),
+        panel.grid.major.x = element_blank(),
+        axis.text = element_text(face = "bold"),
+        legend.position = "bottom")+
+  scale_color_manual(values = outlier_cols)+
+  geom_hline(yintercept = c(geneb1_median, geneb2_median), linetype = "dashed", color = c("dodgerblue4"))+
+  guides(colour = guide_legend(override.aes = list(size = 3)))
+```
+
+
+**The 2 blue lines indicate the median for batch1 (`r format(geneb1_median, big.mark = " ", scientific = FALSE)`) and for batch2 (`r format(geneb2_median, big.mark = " ", scientific = FALSE)`)**
+
+
+---
+
+## Visualization with violin plot
+
+### nGene distribution organized by lab
+
+```{r, fig.width=12, fig.height=5}
+ggplot(metaD_df[metaD_df$nFeature_Spatial>0,],
+       aes(x = orig.ident, y = nFeature_Spatial))+
+  geom_violin(aes(fill = batch), color = "black", linewidth = .2)+
+  geom_boxplot(outliers = F, width = .2)+
+  scale_y_log10()+
+  theme_linedraw()+
+  theme(strip.text = element_text(size = 16, face = "bold"),
+        axis.text.x = element_text(angle = 90, hjust = 1, vjust = .5),
+        panel.grid.major.x = element_blank(),
+        axis.text = element_text(face = "bold"),
+        legend.position = "bottom")+
+  facet_grid(.~lab, scale = "free")+
+  scale_fill_manual(values = batch_cols)
+```
+
+---
+
+<details>
+
+  <summary>**SessionInfo**</summary>
+  
+```{r, echo=FALSE}
+sessionInfo()
+```
+
+</details>
+    
+
+
+
+
+
+
+
+

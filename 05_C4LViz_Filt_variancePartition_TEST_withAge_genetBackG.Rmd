@@ -1,0 +1,698 @@
+---
+title: "C4L Visium All LABS MERGED **filtered** SO > Testing variancePartition - with age and genetic background"
+author: "S__M"
+date: "LastCompiled: `r format(Sys.time(), '%d %B, %Y')`"
+output: 
+  html_document:
+    code_folding: show
+    theme: cosmo
+---
+
+```{r setup, include=FALSE}
+# chunk options
+knitr::opts_chunk$set(comment = "", warning = F, message = F)
+# loading required libraries  
+library(Seurat)
+library(variancePartition)   
+library(edgeR)
+library(limma)
+library(lme4)
+
+library(dplyr)
+
+library(ggplot2)
+library(UpSetR)
+library(cowplot)
+library(RColorBrewer)
+library(viridis)
+library(patchwork)
+library(reshape2)
+library(ggalluvial)
+library(ggrepel)
+library(pheatmap)
+library(GGally)
+
+```
+
+---
+
+**How much of expression variance is explained by Genotype vs. mouse vs. lab vs. batch**
+
+---
+
+## Loading Seurat Object containing all samples
+
+```{r setting directory}
+project_dir <- "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/"
+var_dir <- paste0(project_dir, "varR/mergedSO/")
+```
+
+```{r load so}
+load(file = paste0(var_dir, "C4LVis_AllRawSO_FiltOutliers", ".Rdata"))
+```
+
+```{r}
+# small modification in mouseId so it doesn't start with a number
+C4LVis_AllRawSO_FiltOutliers$mouseId <- paste0("m", C4LVis_AllRawSO_FiltOutliers$mouseId)
+```
+
+```{r setting colors, echo=F}
+# Setting colors
+# labs
+lab_cols <- brewer.pal(n=6, name = "Paired")
+names(lab_cols) <- paste0("L",1:6)
+
+# genotype
+genot_cols <- c("wt" = "deeppink1", 
+                "5xFAD" = "dodgerblue1")
+
+# batch
+batch_cols <- c("b1" = "sienna1", 
+                "b2" = "peachpuff2")
+
+# outliers
+outlier_cols <- c("FALSE" = "grey80","TRUE" = "grey10")
+
+# tested factors
+factor_cols <- c("batch" = "steelblue4", 
+                 "lab" = "slategray2", 
+                 "mouseId" = "coral1", 
+                 "Genotype" = "darkseagreen", 
+                 "GB" = "chocolate2",
+                 "Residuals" = "grey90",
+                 "Age" = "pink1")
+
+# mouseId
+mouseId_cols <- colorRampPalette(colors = brewer.pal(n = 11,name = "YlOrBr"))(length(unique(C4LVis_AllRawSO_FiltOutliers$mouseId)))
+names(mouseId_cols) <- unique(C4LVis_AllRawSO_FiltOutliers$mouseId)
+
+# age
+age_cols <- brewer.pal(n = length(unique(C4LVis_AllRawSO_FiltOutliers$Age_weeks)),name = "BuPu")
+names(age_cols) <- sort(unique(C4LVis_AllRawSO_FiltOutliers$Age_weeks))
+```
+
+---
+
+## Aggregate sample
+
+```{r}
+C4LVis_AllRawSO_FiltOutliers$GB <- ifelse(grepl("5xFAD", C4LVis_AllRawSO_FiltOutliers$Strain, fixed = T), "BG5xFAD", "BGC57BL")
+C4LVis_AllRawSO_FiltOutliers$mouseId <- paste0("m", C4LVis_AllRawSO_FiltOutliers$mouseId)
+```
+
+
+```{r}
+C4LVis_AllRawSO_FiltOutliers$lab.mouseId.Genot.Age.GB <- paste(
+  C4LVis_AllRawSO_FiltOutliers$lab,
+  C4LVis_AllRawSO_FiltOutliers$mouseId,
+  C4LVis_AllRawSO_FiltOutliers$genotype,
+  C4LVis_AllRawSO_FiltOutliers$Age_weeks,
+  C4LVis_AllRawSO_FiltOutliers$GB,
+  sep = "_"
+)
+```
+
+```{r}
+C4L_AllAggr <- Seurat::AggregateExpression(object = C4LVis_AllRawSO_FiltOutliers, 
+                                           assays = "Spatial", 
+                                           return.seurat = T,
+                                           group.by = "lab.mouseId.Genot.Age.GB")
+```
+
+### Extract log-normalized expression
+
+```{r, echo=TRUE}
+pb_norm <- GetAssayData(
+  object = C4L_AllAggr,
+  assay = "Spatial",
+  layer = "data"
+)
+```
+
+---
+
+## Using `variancePartition` R package to assess how much of expression variance is explained by Genotype vs. mouse vs. lab vs. batch
+
+### Rebuild metadata from the pseudobulk column names
+
+```{r}
+## ---------------------------------------------------------------
+## 1. Rebuild metadata from the pseudobulk column names
+## ---------------------------------------------------------------
+meta <- data.frame(sample = colnames(pb_norm))
+parsed <- do.call(rbind, strsplit(meta$sample, "-", fixed = T))
+colnames(parsed) <- c("lab", "mouseId", "Genotype", "Age", "GB")
+meta <- cbind(meta, as.data.frame(parsed, stringsAsFactors = FALSE))
+
+meta$lab       <- factor(meta$lab)
+meta$mouseId   <- factor(meta$mouseId)
+meta$Genotype  <- paste0("g", meta$Genotype)
+meta$Genotype  <- factor(meta$Genotype)
+meta$GB        <- factor(meta$GB)
+rownames(meta) <- meta$sample
+meta$Age       <- as.numeric(meta$Age)
+
+# extracting batch# from mouse Id
+meta$batch <- factor(ifelse(grepl("169", meta$mouseId), "b1","b2"))
+
+all(colnames(pb_norm) == rownames(meta))  # sanity check order matches
+```
+
+### Filter lowly expressed genes
+
+```{r}
+## -------------------------------------------------------------------------
+## 2. Filter to reasonably expressed genes before fitting per-gene models
+##    (variance partitioning on near-zero genes is noisy and uninformative)
+## -------------------------------------------------------------------------
+keep <- rowSums(pb_norm > 0) >= 1 * ncol(pb_norm)
+expr <- pb_norm[keep, ]
+message(sprintf("Kept %d / %d genes for variance partitioning", sum(keep), nrow(pb_norm)))
+```
+
+### Fit the mixed model per gene
+
+```{r, eval=FALSE}
+## ---------------------------------------------------------------
+## 3. Fit the mixed model per gene:
+##    Genotype, batch, mouseId and lab as random effects 
+## ---------------------------------------------------------------
+
+form <- ~ Age + (1 | Genotype) + (1 | mouseId) + (1 | lab) + (1 | batch) + (1 | BG)
+varPart <- fitExtractVarPartModel(expr, form, meta)
+```
+
+**What each term captures**    
+• mouseId and Genotype are nested (each mouse belongs to exactly one genotype), so the model is effectively splitting mouse-to-mouse variance into two pieces: the part that's a systematic shift between the two genotype groups (Genotype), and the part that's individual variation among mice within the same genotype (mouseId). variancePartition handles nested random effects like this fine — it's a standard use case (this is exactly the same structure as Tissue/Individual in the vignette if tissues were nested in individuals rather than crossed).     
+• lab and batch capture technical/site variance as usual.
+
+**One caveat to keep in mind**
+Genotype has only 2 levels here. Random-effect variance components estimated from very few groups (2, in your case) tend to be imprecise/unstable — lme4 is trying to estimate a variance of a distribution from just 2 draws. The variance % you get for Genotype is still meaningful as a descriptive summary (it tells you how much of total variance is "between-group" vs "between-mouse-within-group"), but treat the specific number with some caution/wide error bars, and don't over-interpret small differences. This is a known general property of variance components with few levels, not a sign you've done something wrong.
+
+```{r, eval=FALSE, echo=FALSE}
+saveRDS(varPart, file = "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/varR/anova/varPart_withAge_and_GB.rds")
+```
+
+```{r, echo=FALSE}
+varPart <- readRDS(file = "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/varR/anova/varPart_withAge_and_GB.rds")
+```
+
+### Visualization of the results
+
+```{r}
+# sort variables (i.e. columns) by median fraction of variance explained
+vp <- sortCols(varPart)
+```
+
++ **Bar plot of variance fractions for the first 10 genes**
+
+```{r}
+plotPercentBars(vp[1:10, ])+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"))+
+  scale_fill_manual(values = factor_cols)
+```
+
++ **Violin plot of contribution of each variable to total variance**
+
+```{r}
+var_par_plot <- plotVarPart(vp)+
+  theme_linedraw()+
+  theme(axis.text = element_text(face = "bold"))+
+  scale_fill_manual(values = factor_cols)
+var_par_plot
+```
+
+```{r, eval=FALSE, include=FALSE}
+ggsave(plot = var_par_plot,
+       filename = "~/Documents/Projets/C4L_Visium_CLEAN/paper/fig_from_R_for_paper/var_partition_Age_GB.png",
+       height = 6, 
+       width = 6)
+```
+
+
+```{r}
+format(
+  round(
+    sapply(varPart, median)*100,
+    digit = 2)
+  ,scientific = F
+)
+```
+
+
+
+
+```{r}
+for(n in colnames(varPart)[-ncol(varPart)]){
+  p <- as.data.frame(varPart) |> 
+    dplyr::arrange(desc(.data[[n]])) |> 
+    dplyr::slice_head(n = 20) |> 
+    tibble::rownames_to_column(var = "gene") |> 
+    dplyr::mutate(gene = factor(.data[["gene"]], 
+                                levels = unique(.data[["gene"]]))) |> 
+    tidyr::pivot_longer(cols = !gene,
+                        names_to = "factors",
+                        values_to = "var_explained") |> 
+    ggplot(aes(x = gene, y = var_explained, fill = factors))+
+    geom_bar(stat = "identity")+
+    coord_flip()+
+    theme_linedraw()+
+    theme(text = element_text(face = "bold"),
+          plot.title = element_text(hjust = .5))+
+    scale_fill_manual(values = factor_cols)+
+    labs(title = paste("20 genes with the highest variance for factor", n))
+  
+  print(p)
+}
+```
+
+*Note/Question: Age nested in mouseID??*
+
+### Hbb genes in mouseId: percent-hemo distribution in mice
+
+```{r, fig.width=12, fig.height=6}
+C4LVis_AllRawSO_FiltOutliers@meta.data |> 
+  ggplot(aes(y = mouseId, x = percent_hemo))+
+  geom_jitter(width = 0, size = .1)+
+  geom_boxplot(width = .5, outlier.colour = "indianred1")+
+  facet_wrap(~lab, ncol = 6)+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"))+
+  scale_x_log10()+
+  RotatedAxis()
+```
+### Hbb genes in mouseId: percent-hemo classes on slide
+
+```{r, fig.width=12, fig.height=12}
+C4LVis_AllRawSO_FiltOutliers@meta.data |> 
+  mutate(percent_hemo_cl = cut(percent_hemo, 
+                               breaks = c(0, .001, .01,.2,.5,1, max(percent_hemo))
+                               , include.lowest = T)) |> 
+  arrange(percent_hemo) |> 
+  ggplot(aes(x = coordXcorr, y = coordYcorr))+
+  geom_point(aes(colour = percent_hemo_cl), size = .1)+
+  facet_wrap(~orig.ident, ncol = 8)+
+  coord_fixed()+
+  # scale_color_viridis_d(option = "A", direction = -1)+
+  scale_color_brewer(palette = "Oranges")+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"),
+        panel.grid = element_blank(),
+        axis.title = element_blank(),
+        axis.ticks = element_blank(),
+        axis.text = element_blank())+
+  guides(colour = guide_legend(override.aes = list(size = 3)))
+```
+
+
+---
+
+## Heatmap with 50 most variant genes per factor
+
+```{r, fig.width=12, fig.height=12}
+n_feat <- 50
+my_factors <- colnames(varPart)[-ncol(varPart)]
+for(f in my_factors){
+  cat("Heatmap for factor", f, "\n")
+  #   select n_feat most variant gene for factor f
+  sel_feat <- head(
+    rownames(
+      varPart[order(varPart[[f]], decreasing = TRUE),]
+    ), n_feat
+  )
+  #   Scale data matrix for these genes
+  mat4hm <- ScaleData(
+    GetAssayData(C4L_AllAggr, assay = "Spatial", layer = "data"),
+    features = sel_feat
+  )
+  #annot
+  annot_col <- as.data.frame(
+    do.call(
+    rbind,
+    strsplit(colnames(mat4hm),
+             split = "-",
+             fixed = "T")
+  )
+  )
+  colnames(annot_col) <- c("lab", "mouseId", "Genotype", "Age")
+  rownames(annot_col) <- colnames(mat4hm)
+  annot_col$batch <- ifelse(grepl("169", rownames(annot_col), fixed = T), "b1", "b2")
+  annot_col$Age <- factor(annot_col$Age, levels = sort(unique(C4LVis_AllRawSO_FiltOutliers$Age_weeks)))
+#   colors
+  annot_colors <- list(
+    "batch" = batch_cols,
+    "lab" = lab_cols,
+    "mouseId" = mouseId_cols,
+    "Genotype" = genot_cols,
+    "Age" = age_cols,
+    "GB" = GB_cols
+  )
+  #   plot corresponding heatmap
+  print(
+    pheatmap(mat4hm,
+             cellheight = 10, main = paste("Most variant genes for factor", f),
+             annotation_col = annot_col[f], 
+             annotation_colors = annot_colors)
+  )
+}
+```
+
+
+---
+
+<!-- ### Extract per-lab effects directly from the mixed model (BLUPs) -->
+
+<!-- Since lab is a random effect in the model, each gene's fit produces a conditional mode (*B*est *L*inear *U*nbiased *P*redictors = *BLUP*) for every lab level — essentially "how much does this lab deviate from the average, for this gene."     -->
+<!-- We can pull these out gene-by-gene and look at the distribution per lab: -->
+
+<!-- ```{r, eval=FALSE} -->
+<!-- # library(lme4) -->
+<!-- form <- ~ Age + (1 | Genotype) + (1 | mouseId) + (1 | lab) + (1 | batch) -->
+
+<!-- # fit one gene at a time (or a subset) and extract ranef -->
+<!-- get_lab_effects <- function(y, meta, form) { -->
+<!--   data <- cbind(meta, y = y) -->
+<!--   fit <- lmer(update(form, y ~ .), data = data) -->
+<!--   ranef(fit)$lab -->
+<!-- } -->
+
+<!-- # example on all genes (can be slow - consider parallelizing or subsetting to top-variance genes) -->
+<!-- labEffects <- sapply(rownames(expr), function(g) get_lab_effects(expr[g,], meta, form)[,1]) -->
+<!-- # labEffects: rows = lab levels, columns = genes -->
+<!-- ``` -->
+
+<!-- ```{r, eval=FALSE, echo=FALSE} -->
+<!-- saveRDS(labEffects, file = "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/varR/anova/labEffects_withAge.rdata") -->
+<!-- ``` -->
+
+<!-- ```{r, echo=FALSE} -->
+<!-- labEffects <- readRDS(file = "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/varR/anova/labEffects_withAge.rdata") -->
+<!-- ``` -->
+
+
+<!-- Summarize the magnitude of deviation per lab across genes: -->
+
+<!-- ```{r} -->
+<!-- labEffects_df <- as.data.frame(t(labEffects)) -->
+<!-- colnames(labEffects_df) <- paste0("L",1:6) -->
+<!-- colMeans(abs(labEffects_df))   # average |deviation| per lab across all genes -->
+<!-- # boxplot(labEffects_df, main = "Per-gene lab BLUPs by lab") -->
+<!-- ``` -->
+
+<!-- ```{r, fig.width=12, fig.height=4, message=FALSE, warning=FALSE} -->
+<!-- labEffects_df_l <- melt(labEffects_df, variable.name = "lab") -->
+<!-- ggplot(labEffects_df_l, aes(x = lab, y = value))+ -->
+<!--   geom_jitter(size = .1, height = 0, width = .2, aes(colour = lab))+ -->
+<!--   theme_linedraw()+ -->
+<!--   ggtitle("Per-gene lab BLUPs by lab")+ -->
+<!--   theme(axis.text = element_text(face = "bold"), -->
+<!--         panel.grid.minor = element_blank(), -->
+<!--         plot.title = element_text(size = 14, face = "bold", colour = "indianred1", hjust = .5))+ -->
+<!--   scale_colour_manual(values = lab_cols)+ -->
+<!--   guides(colour = "none") | ggplot(labEffects_df_l, aes(x = lab, y = value))+ -->
+<!--   # geom_jitter(size = .1, height = 0, width = .2)+ -->
+<!--   geom_boxplot(outliers = F, width = .4, aes(fill = lab))+ -->
+<!--   theme_linedraw()+ -->
+<!--   ggtitle("Per-gene lab BLUPs by lab")+ -->
+<!--   theme(axis.text = element_text(face = "bold"), -->
+<!--         panel.grid.minor = element_blank(), -->
+<!--         plot.title = element_text(size = 14, face = "bold", colour = "indianred1", hjust = .5))+ -->
+<!--   scale_fill_manual(values = lab_cols)+ -->
+<!--   guides(fill = "none") -->
+<!-- ``` -->
+
+<!-- The labs  with consistently larger absolute deviations (across many genes) *(=L3 and L6)* are the ones driving the "lab" variance component — this maps directly onto what is already seen in MDS plot and correlation analysis. -->
+
+<!-- --- -->
+
+<!-- ### Leave-one-out (LOO) approach to quantify the impact of each lab. -->
+
+<!-- The rational: if lab L3 (or L6) is responsible for inflating the "lab" variance component, removing it from the dataset and refitting should cause that component to shrink substantially. Labs that aren't driving the effect should barely change anything when removed. -->
+
+<!-- ```{r, eval=FALSE} -->
+<!-- # LOO: refit after excluding each lab in turn -->
+<!-- labs <- unique(meta$lab) -->
+<!-- form <- ~ (1 | Genotype) + (1 | mouseId) + (1 | lab) + (1 | batch) -->
+<!-- looResults <- list() -->
+<!-- for (l in labs) { -->
+<!--   keep <- meta$lab != l -->
+<!--   meta_sub <- meta[keep, ] -->
+<!--   expr_sub <- expr[, keep] -->
+
+<!--   # drop unused factor levels -->
+<!--   meta_sub$lab <- droplevels(meta_sub$lab) -->
+<!--   meta_sub$mouseId <- droplevels(meta_sub$mouseId) -->
+
+<!--   varPart_sub <- fitExtractVarPartModel(expr_sub, form, meta_sub) -->
+<!--   looResults[[l]] <- varPart_sub -->
+<!-- } -->
+<!-- ``` -->
+
+<!-- ```{r, eval=FALSE, echo=FALSE} -->
+<!-- save(looResults, file = "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/varR/anova/looResults.rdata") -->
+<!-- ``` -->
+
+<!-- ```{r, eval=TRUE, echo=FALSE} -->
+<!-- load(file = "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/varR/anova/looResults.rdata") -->
+<!-- ``` -->
+
+<!-- ```{r, message=FALSE, warning=FALSE} -->
+<!-- loo_plots <- sapply(names(looResults),  -->
+<!--                     function(n){ -->
+<!--                       vp_tmp <-  sortCols(looResults[[n]]) -->
+<!--                       p <- plotVarPart(vp_tmp)+ -->
+<!--                         ggtitle(paste("minus_",n))+ -->
+<!--                         theme(axis.text = element_text(face = "bold"), -->
+<!--                               plot.title = element_text(size = 14, face = "bold", hjust = .5, colour = "slategray4"))+ -->
+<!--                         scale_fill_manual(values = factor_cols) -->
+<!--                       return(p) -->
+<!--                       rm(p) -->
+<!--                     },simplify = F) -->
+<!-- ``` -->
+
+<!-- ```{r, fig.width=12, fig.height=8} -->
+<!-- wrap_plots(loo_plots) -->
+<!-- ``` -->
+
+<!-- **Compare the "lab" variance component across runs:** -->
+
+<!-- ```{r} -->
+<!-- # median % variance explained by lab, full model vs each LOO run -->
+<!-- lab_full <- median(varPart$lab, na.rm = TRUE) -->
+
+<!-- lab_loo <- sapply(looResults, function(x) median(x$lab, na.rm = TRUE)) -->
+
+<!-- knitr::kable( -->
+<!--   data.frame( -->
+<!--   "excluded_lab" = names(lab_loo), -->
+<!--   "median_lab_variance" = lab_loo, -->
+<!--   "drop_from_full" = lab_full - lab_loo -->
+<!-- ), row.names = F -->
+<!-- ) -->
+<!-- ``` -->
+
+<!-- **Excluding L3 or L6 causes a big drop in the median "lab" variance (much bigger than excluding any other lab).** -->
+
+<!-- Visualization with Violin plot -->
+
+<!-- ```{r, message=FALSE, warning=FALSE} -->
+<!-- df <- data.frame( -->
+<!--   full = varPart$lab, -->
+<!--   no_L1 = looResults[["L1"]][rownames(varPart),"lab"], -->
+<!--   no_L2 = looResults[["L2"]][rownames(varPart),"lab"], -->
+<!--   no_L3 = looResults[["L3"]][rownames(varPart),"lab"], -->
+<!--   no_L4 = looResults[["L4"]][rownames(varPart),"lab"], -->
+<!--   no_L5 = looResults[["L5"]][rownames(varPart),"lab"], -->
+<!--   no_L6 = looResults[["L6"]][rownames(varPart),"lab"]) -->
+
+<!-- df_long <- melt(df) -->
+<!-- nolab_cols <- c("burlywood", lab_cols) -->
+<!-- names(nolab_cols) <- colnames(df) -->
+
+<!-- ggplot(df_long, aes(x = variable, y = value)) + -->
+<!--   geom_violin(aes(fill = variable)) + -->
+<!--   geom_boxplot(width = 0.1, outliers = F) + -->
+<!--   theme_linedraw()+ -->
+<!--   theme(axis.text = element_text(face = "bold"), -->
+<!--         panel.grid.minor = element_blank(), -->
+<!--         axis.title = element_text(face = "bold"))+ -->
+<!--   ylab("Variance explained by lab (%)") + xlab("")+ -->
+<!--   scale_fill_manual(values = nolab_cols)+ -->
+<!--   guides(fill = "none") -->
+<!-- ``` -->
+
+---
+
+## Excluding L3 **AND** L6
+
+```{r, eval=FALSE}
+keep <- !(meta$lab %in% c("L3", "L6"))
+meta_sub <- droplevels(meta[keep, ])
+expr_sub <- expr[, keep]
+varPart_noL3L6 <- fitExtractVarPartModel(expr_sub, form, meta_sub)
+median(varPart_noL3L6$lab, na.rm = TRUE)
+```
+
+```{r, eval=FALSE, echo=FALSE}
+saveRDS(varPart_noL3L6, file = "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/varR/anova/varPart_noL3L6_withAge_and_GB.rds")
+```
+
+
+```{r, eval=TRUE, echo=FALSE}
+varPart_noL3L6 <- readRDS(file = "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/varR/anova/varPart_noL3L6_withAge_and_GB.rds")
+```
+
+```{r}
+vp_noL3L6 <- sortCols(varPart_noL3L6)
+```
+
+```{r}
+format(
+  round(
+    sapply(vp_noL3L6, median)*100,
+    digit = 2)
+  ,scientific = F
+)
+```
+
+```{r}
+plotPercentBars(vp_noL3L6[1:10, ])+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"))+
+  scale_fill_manual(values = factor_cols)
+```
+
+```{r, warning=FALSE, message=FALSE}
+plotVarPart(vp_noL3L6)+
+  ggtitle("minus_L3&L6")+
+  theme(text = element_text(face = "bold"),
+        plot.title = element_text(size = 14, face = "bold", hjust = .5, colour = "slategray4"))+
+  scale_fill_manual(values = factor_cols)
+```
+
+**We get a drastic reduction of the lab-factor for the variance explained**
+
+
+<!-- ```{r, fig.width=12, fig.height=4, warning=FALSE, message=FALSE} -->
+<!-- df <- data.frame( -->
+<!--   full = varPart$lab, -->
+<!--   no_L1 = looResults[["L1"]][rownames(varPart),"lab"], -->
+<!--   no_L2 = looResults[["L2"]][rownames(varPart),"lab"], -->
+<!--   no_L3 = looResults[["L3"]][rownames(varPart),"lab"], -->
+<!--   no_L4 = looResults[["L4"]][rownames(varPart),"lab"], -->
+<!--   no_L5 = looResults[["L5"]][rownames(varPart),"lab"], -->
+<!--   no_L6 = looResults[["L6"]][rownames(varPart),"lab"], -->
+<!--   no_L3L6 = varPart_noL3L6[rownames(varPart),"lab"]) -->
+
+<!-- df_long <- melt(df) -->
+<!-- nolab_cols <- c("burlywood", lab_cols, "coral1") -->
+<!-- names(nolab_cols) <- colnames(df) -->
+<!-- ``` -->
+
+<!-- **Compare the "lab" variance component across runs:** -->
+
+<!-- ```{r, fig.width=12, fig.height=4, message=FALSE, warning=FALSE} -->
+<!-- ggplot(df_long, aes(x = variable, y = value)) + -->
+<!--   geom_violin(aes(fill = variable)) + -->
+<!--   geom_boxplot(width = 0.05, outliers = F) + -->
+<!--   theme_linedraw()+ -->
+<!--   theme(axis.text = element_text(face = "bold"), -->
+<!--         panel.grid.minor = element_blank(), -->
+<!--         axis.title = element_text(face = "bold"))+ -->
+<!--   ylab("Variance explained by lab (%)") + xlab("")+ -->
+<!--   scale_fill_manual(values = nolab_cols)+ -->
+<!--   guides(fill = "none") -->
+<!-- ``` -->
+
+
+
+
+<!-- --- -->
+
+<!-- ## Notes on Residuals -->
+
+<!-- **What "Residuals" represents** -->
+
+<!-- The residual term is whatever variance is left over after accounting for batch, lab, mouseId, and Genotype — it lumps together: -->
+
+<!-- • True biological noise/stochasticity in gene expression that isn't explained by any variable  modeled -->
+
+<!-- • Technical/measurement noise (library prep variability, sequencing depth, PCR amplification noise, etc.) -->
+
+<!-- • The influence of any relevant covariate which haven't been included in the model (sequencing depth, RIN/RNA quality, sex, age at sacrifice, cage effects, sample processing date if different from "batch", etc.) -->
+
+
+<!-- Is ~45% median residual unusually high? -->
+<!-- Not necessarily — in bulk RNA-seq variancePartition analyses, median residual variance commonly sits somewhere in the 30–60% range, even in well-designed, well-normalized datasets (this is roughly what you see in the original variancePartition vignette too). Individual genes are often noisy, and only a fraction of that noise is attributable to any known structured variable — the rest is just gene-level technical/biological variability that a handful of categorical covariates can't fully capture. So on its own, this isn't a red flag. -->
+
+
+<!-- ```{r} -->
+<!-- libSize <- colSums(GetAssayData(object = C4L_AllAggr, assay = "Spatial", layer = "counts")) -->
+<!-- libCor <- apply(expr, 1, function(g) cor(g, libSize)) -->
+
+<!-- common_genes <- intersect(rownames(varPart), names(libCor)) -->
+<!-- length(common_genes)  # sanity check — should be 18412 if names line up -->
+
+<!-- cor(varPart[common_genes, "Residuals"], libCor[common_genes]) -->
+
+<!-- plot(rowMeans(expr)[common_genes], varPart[common_genes, "Residuals"], -->
+<!--      pch = ".", xlab = "Mean expression", ylab = "Residual variance (%)") -->
+<!-- ``` -->
+
+<!-- What the plot shows -->
+<!-- The vast majority of genes sit at very low mean expression (clustered near 0 on the x-axis), and among those, residual variance spans the entire range from 0 to 1 — a classic "funnel" shape. -->
+<!-- As mean expression increases (right side of the plot), the spread narrows and residual variance mostly settles into a more moderate, tighter band — you don't see many highly-expressed genes with residual variance near 1. -->
+<!-- So yes: lowly-expressed genes are the ones capable of showing very high residual variance, while well-expressed genes are more consistently moderate. This is the standard count-noise phenomenon — for a gene with very few counts, technical/sampling (Poisson-like) noise dominates the signal, and that noise isn't explained by any of your model's covariates, so it lands in "Residuals." -->
+<!-- One caveat: this doesn't mean most of the overall residual variance is driven by low expression — it means low-expression genes have the potential for very high residual variance, but plenty of low-expression genes also have low residual variance (see the dense cloud spanning 0 to 1 on the left). The relationship is "necessary, not sufficient": low expression allows high residual noise, but doesn't guarantee it. -->
+
+<!-- A couple of things to check to firm this up: -->
+
+<!-- 1. Get the actual correlation coefficient you computed earlier — a moderate-to-strong negative correlation (e.g., r ≈ -0.3 to -0.5) would numerically back up what you're seeing visually. -->
+
+<!-- ```{r} -->
+<!-- cor(rowMeans(expr)[common_genes], varPart[common_genes, "Residuals"]) -->
+<!-- ``` -->
+
+<!-- That's a weak-to-moderate negative correlation — it confirms the trend you saw visually (higher expression → somewhat lower residual variance), but it also tells you expression level alone only explains a modest slice of the story. -->
+<!-- How to interpret -0.24 specifically: -->
+
+<!-- • The sign confirms the direction you expected: noisier (higher residual) genes do tend to be the lowly-expressed ones. -->
+
+<!-- • The magnitude (r² ≈ 0.06, so only ~6% of variance in "Residuals" is explained by mean expression) tells you this is a real but partial effect — not the dominant explanation. Most of what's driving residual variance gene-to-gene is not simply "how highly expressed is this gene." -->
+
+
+<!-- This is actually consistent with, not contradictory to, the funnel plot — the funnel shape shows that low expression permits high residual variance (wide spread on the left), but plenty of low-expression genes still have low residual variance too. A modest correlation like this is exactly what that kind of funnel/heteroscedastic pattern typically produces; it wouldn't necessarily give you a strong linear correlation even when the effect is visually obvious. -->
+
+<!-- What this means practically: -->
+
+<!-- It supports applying a slightly stricter expression filter if you haven't already (or tightening the one you have) — it should shave off some of that noisy, low-expression tail and modestly reduce the overall residual median. -->
+<!-- But don't expect filtering alone to make residuals "go away" — most of the leftover unexplained variance is likely genuine biological/technical noise unrelated to expression level (individual mouse variability beyond what's captured in mouseId, RNA quality, spatial capture efficiency if this is Spatial Transcriptomics data, section/tissue heterogeneity, etc.). -->
+
+<!-- Given you're working with GetAssayData(..., assay = "Spatial") — this looks like spatial transcriptomics data. If so, there's an additional expected source of residual noise you haven't modeled yet: spot/region-level technical variability (capture efficiency, tissue permeabilization differences, distance from tissue edge, etc.), which in spatial data can be a substantial and normal contributor to per-gene residual variance beyond simple library size or expression level. That's worth keeping in mind as a likely explanation for the remaining ~94% rather than something to chase down as an error. -->
+
+
+<!-- 2. Check whether your low-expression genes were actually filtered before this analysis. If you see a huge mass of genes near mean expression = 0, it's worth confirming you applied an expression filter (e.g., edgeR::filterByExpr()) before running voom/fitExtractVarPartModel() — if not, re-filtering more aggressively and re-running the variance partition might shrink the overall residual median noticeably, since you'd be removing exactly the genes contributing the noisiest, least-informative residual values. -->
+
+
+
+---
+
+<details>
+
+  <summary>**SessionInfo**</summary>
+  
+```{r, echo=FALSE}
+sessionInfo()
+```
+
+</details>
+    
+
+
+
+
+
+
+
+

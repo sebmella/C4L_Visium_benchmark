@@ -1,0 +1,813 @@
+---
+title: "C4L Visium All LABS MERGED **filtered** SO > Process dataset: Integration"
+author: "S__M"
+date: "LastCompiled: `r format(Sys.time(), '%d %B, %Y')`"
+output: 
+  html_document:
+    code_folding: show
+    theme: cosmo
+---
+
+```{r setup, include=FALSE}
+# chunk options
+knitr::opts_chunk$set(comment = "", warning = F, message = F)
+# loading required libraries  
+library(Seurat)
+library(dplyr)
+library(ggplot2)
+library(UpSetR)
+library(cowplot)
+library(RColorBrewer)
+library(viridis)
+library(patchwork)
+library(reshape2)
+# library(ggalluvial)
+library(ggrepel)
+# library(pheatmap)
+# library(GGally)
+
+```
+
+---
+
+**Process data:**
+
++ Normalization
+
++ Dimentionality reduction
+
++ Clustering
+
++ Integration
+
+---
+
+## Loading **filtered** Seurat Object containing all samples
+
+```{r setting directory}
+project_dir <- "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/"
+var_dir <- paste0(project_dir, "varR/mergedSO/")
+```
+
+```{r load so, eval=FALSE}
+load(file = paste0(var_dir, "C4LVis_AllRawSO_FiltOutliers", ".Rdata"))
+```
+
+```{r, include=FALSE}
+C4LVis_AllRawSO_FiltOutliers <- readRDS(file = "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/varR/mergedSO/C4LVis_AllRawSO_FiltOutliers_lab_batch_rPCA.rds")
+```
+
+
+```{r setting colors, echo=F}
+# Setting colors
+# labs
+lab_cols <- brewer.pal(n=6, name = "Paired")
+names(lab_cols) <- paste0("L",1:6)
+
+# genotype
+genot_cols <- c("wt" = "deeppink1", 
+                "5xFAD" = "dodgerblue1")
+
+# batch
+batch_cols <- c("b1" = "sienna1", 
+                "b2" = "peachpuff2")
+
+# outliers
+outlier_cols <- c("FALSE" = "grey80","TRUE" = "grey10")
+
+# tested factors
+factor_cols <- c("batch" = "steelblue4", 
+                 "lab" = "slategray2", 
+                 "mouseId" = "coral1", 
+                 "Genotype" = "darkseagreen", 
+                 "Residuals" = "grey90")
+```
+
+```{r, echo=FALSE, eval=FALSE}
+Assays(C4LVis_AllRawSO_FiltOutliers)
+```
+
+```{r, echo=FALSE, eval=FALSE}
+Layers(object = C4LVis_AllRawSO_FiltOutliers, assay = "Spatial")
+```
+
+```{r, eval=FALSE}
+# C4LVis_AllRawSO_FiltOutliers <- JoinLayers(object = C4LVis_AllRawSO_FiltOutliers, assay = "Spatial")
+C4LVis_AllRawSO_FiltOutliers@assays$Spatial@layers$scale.data <- NULL
+C4LVis_AllRawSO_FiltOutliers@assays$Spatial@layers$data <- NULL
+```
+
+Separate Spatial assay by lab and batch
+
+```{r}
+C4LVis_AllRawSO_FiltOutliers$lab.batch <- paste(
+  C4LVis_AllRawSO_FiltOutliers$lab,
+  C4LVis_AllRawSO_FiltOutliers$batch,
+  sep = "."
+)
+```
+
+
+```{r, eval=FALSE}
+C4LVis_AllRawSO_FiltOutliers[["Spatial"]] <- split(C4LVis_AllRawSO_FiltOutliers[["Spatial"]], 
+                                                   f = C4LVis_AllRawSO_FiltOutliers$lab.batch)
+```
+
+---
+
+## Normalization
+
+```{r, eval=FALSE}
+C4LVis_AllRawSO_FiltOutliers <- NormalizeData(object = C4LVis_AllRawSO_FiltOutliers, assay = "Spatial")
+```
+
+## Select HVG
+
+```{r, eval=FALSE}
+C4LVis_AllRawSO_FiltOutliers <- FindVariableFeatures(object = C4LVis_AllRawSO_FiltOutliers, 
+                                                     assay = "Spatial", 
+                                                     nfeatures = 2e3)
+```
+
+## Scaling data
+
+```{r, eval=FALSE}
+C4LVis_AllRawSO_FiltOutliers <- ScaleData(object = C4LVis_AllRawSO_FiltOutliers, assay = "Spatial")
+```
+
+## Compute PCA
+
+```{r, eval=FALSE}
+C4LVis_AllRawSO_FiltOutliers <- RunPCA(object = C4LVis_AllRawSO_FiltOutliers, assay = "Spatial")
+```
+
+```{r, echo=FALSE}
+print(C4LVis_AllRawSO_FiltOutliers[["pca"]], ndims = 1:6, nfeature = 30)
+```
+
+---
+
+## Projecting different factors onto the PCA space (PC1-PC2)
+
++ **Projecting lab identity onto the PCA space**
+
+```{r, fig.align='center'}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "pca",
+        group.by = "lab",
+        cols = lab_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)+
+  coord_fixed()
+```
+
+Looks like L6 has a slight shift compared to other labs.
+
+```{r, fig.width=12, fig.height=8}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "pca",
+        group.by = "lab",
+        cols = lab_cols, 
+        split.by = "lab",
+        ncol = 3)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5),
+        strip.text = element_text(size = 14, face = "bold"))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)+
+  coord_fixed()+
+  NoLegend()
+```
+
+
++ **Projecting Genotype identity onto the PCA space**
+
+```{r, fig.align='center'}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "pca",
+        group.by = "genotype",
+        cols = genot_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)+
+  coord_fixed()
+```
+
+
++ **Projecting genotype identity onto the PCA space | Split by genotype**
+
+```{r, fig.align='center', fig.width=12, fig.height=6}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "pca",
+        group.by = "genotype",
+        split.by = "genotype",
+        cols = genot_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5),
+        strip.text = element_text(size = 14, face = "bold"))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)+
+  coord_fixed()+NoLegend()
+```
+
+**! Genotype and batch are not completely confounded, but the 2 factors should be considered simultanously !**
+
+```{r}
+# C4LVis_AllRawSO_FiltOutliers$genotype.batch <- paste(C4LVis_AllRawSO_FiltOutliers$genotype,
+#                                         C4LVis_AllRawSO_FiltOutliers$batch,
+#                                         sep = ".")
+genotype.batch_cols <- brewer.pal(n = 5, name = "PuOr")[c(1,2,5)]
+names(genotype.batch_cols) <- names(table(C4LVis_AllRawSO_FiltOutliers$genotype.batch))
+```
+
+
++ **Projecting Genotype identity onto the PCA space**
+
+```{r, fig.align='center'}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "pca",
+        group.by = "genotype.batch",
+        cols = genotype.batch_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)+
+  coord_fixed()
+```
+
+
+
+
+```{r, fig.align='center', fig.width=12, fig.height=4}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "pca",
+        group.by = "genotype.batch",
+        split.by = "genotype.batch",
+        cols = genotype.batch_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5),
+        strip.text = element_text(size = 14, face = "bold"))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)+
+  coord_fixed()+
+  NoLegend()
+```
+
+
+Separation is more coming from the batch than from the genotype, but this is difficult to see because of the lab-effect. Let's create the same graph as above, but separating the genotype.batch factor by lab.
+
+
+```{r, fig.width=12, fig.height=12, echo=FALSE}
+cbind(C4LVis_AllRawSO_FiltOutliers@reductions$pca@cell.embeddings[,c(1,2)],
+      C4LVis_AllRawSO_FiltOutliers@meta.data) |> 
+  ggplot(
+    aes(x = PC_1, y = PC_2))+
+  geom_point(aes(colour = genotype.batch), size = .1)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5),
+        strip.text = element_text(size = 14, face = "bold"))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)+
+  coord_fixed()+
+  facet_grid(lab~genotype.batch)+
+  scale_colour_manual(values = genotype.batch_cols)+
+  NoLegend()
+```
+
+
+---
+
+## Compute UMAP
+
+```{r}
+ElbowPlot(object = C4LVis_AllRawSO_FiltOutliers, ndims = 50)
+```
+
+
+```{r, eval=FALSE}
+C4LVis_AllRawSO_FiltOutliers <- RunUMAP(object = C4LVis_AllRawSO_FiltOutliers, 
+                                        assay = "Spatial", 
+                                        dims = 1:30,
+                                        reduction = "pca")
+```
+
+
+## Projecting different factors onto the UMAP space
+
++ **Projecting lab identity onto the UMAP space**
+
+```{r, fig.align='center', fig.width=7, fig.height=5}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "umap",
+        group.by = "lab",
+        cols = lab_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)
+```
+
+**L6 strongly stands out from other labs!!**
+
+```{r, fig.width=12, fig.height=8}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "umap",
+        group.by = "lab",
+        cols = lab_cols, 
+        split.by = "lab",
+        ncol = 3)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5),
+        strip.text = element_text(size = 14, face = "bold"))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)+
+  NoLegend()
+```
+
+
+**L3 and L6 stand out from the other labs**
+
++ **Projecting Genotype identity onto the uncorrected UMAP space**
+
+```{r, fig.align='center'}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "umap",
+        group.by = "genotype",
+        cols = genot_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)
+```
+
+
++ **Projecting genotype identity onto the uncorrected UMAP space | Split by genotype**
+
+```{r, fig.align='center', fig.width=12, fig.height=6}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "umap",
+        group.by = "genotype",
+        split.by = "genotype",
+        cols = genot_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5),
+        strip.text = element_text(size = 14, face = "bold"))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)+
+  NoLegend()
+```
+
+**! Genotype and batch are not completely confounded, but the 2 factors should be considered simultaneously !**
+
++ **Projecting Genotype identity onto the uncorrected UMAP space**
+
+```{r, fig.align='center'}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "umap",
+        group.by = "genotype.batch",
+        cols = genotype.batch_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)
+```
+
+
+```{r, fig.align='center', fig.width=12, fig.height=4}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "umap",
+        group.by = "genotype.batch",
+        split.by = "genotype.batch",
+        cols = genotype.batch_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5),
+        strip.text = element_text(size = 14, face = "bold"))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)+
+  NoLegend()
+```
+
+
+**=> Strong effect of the batch, way more than genotype effect!!**
+
+```{r, fig.width=10, fig.height=16}
+cbind(C4LVis_AllRawSO_FiltOutliers@reductions$umap@cell.embeddings[,c(1,2)],
+                C4LVis_AllRawSO_FiltOutliers@meta.data) |> 
+ggplot( 
+       aes(x = umap_1, y = umap_2))+
+  geom_point(aes(colour = genotype.batch), size = .1)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5),
+        strip.text = element_text(size = 14, face = "bold"))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)+
+  facet_grid(lab~genotype.batch)+
+  scale_colour_manual(values = genotype.batch_cols)+
+  NoLegend()
+```
+
+Note: As already noted, L6 clearly stands out from other lab. L3 as well but to a lower extend.
+
+---
+
+## Integration
+
+```{r, eval=FALSE}
+C4LVis_AllRawSO_FiltOutliers <- IntegrateLayers(object = C4LVis_AllRawSO_FiltOutliers, 
+                                                orig.reduction = "pca",
+                                                method = RPCAIntegration, 
+                                                new.reduction = "integrated.rpca", 
+                                                normalization.method = "LogNormalize")
+```
+
+```{r, eval=FALSE}
+C4LVis_AllRawSO_FiltOutliers <- RunUMAP(object = C4LVis_AllRawSO_FiltOutliers, 
+                                        reduction = "integrated.rpca",
+                                        dims = 1:30, 
+                                        reduction.name = "umaprpca")
+```
+
+## Projecting different factors onto the UMAP space
+
++ **Projecting lab identity onto the rPCA-corrected UMAP space**
+
+```{r, fig.align='center', fig.width=8, fig.height=6}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "umaprpca",
+        group.by = "lab",
+        cols = lab_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)
+```
+
++ **Projecting lab identity onto the rPCA-corrected UMAP space | split by lab**
+
+```{r, fig.width=12, fig.height=8}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "umaprpca",
+        group.by = "lab",
+        cols = lab_cols, 
+        split.by = "lab",
+        ncol = 3)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5),
+        strip.text = element_text(size = 14, face = "bold"))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)+
+  NoLegend()
+```
+
++ **Projecting genotype onto the rPCA-corrected UMAP space**
+
+```{r, fig.align='center', fig.width=8, fig.height=6}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "umaprpca",
+        group.by = "genotype",
+        cols = genot_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)
+```
+
++ **Projecting batch onto the rPCA-corrected UMAP space**
+
+```{r, fig.align='center', fig.width=8, fig.height=6}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "umaprpca",
+        group.by = "batch",
+        cols = batch_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)
+```
+
+
+```{r, fig.align='center', fig.width=12, fig.height=6}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "umaprpca",
+        group.by = "genotype",
+        split.by = "batch",
+        cols = genot_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)
+```
+
+```{r, fig.align='center', fig.width=12, fig.height=4}
+DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        reduction = "umaprpca",
+        group.by = "genotype.batch",
+        split.by = "genotype.batch",
+        cols = genotype.batch_cols,ncol = 3)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)
+```
+
+**=>Integration works well: all labs align nicely**
+
+## Clustering
+
+```{r, eval=FALSE}
+myRes <- seq(from = .1, to = .6, by = .1)
+```
+
+```{r rpca clustering_step1, eval=FALSE}
+C4LVis_AllRawSO_FiltOutliers <- FindNeighbors(object = C4LVis_AllRawSO_FiltOutliers, 
+                                              reduction = "integrated.rpca", 
+                                              dims = 1:30, 
+                                              graph.name = "snn_rpca")
+```
+
+```{r rpca clustering_step2, eval=FALSE}
+C4LVis_AllRawSO_FiltOutliers <- FindClusters(object = C4LVis_AllRawSO_FiltOutliers,
+                                             graph.name = "snn_rpca",
+                                             resolution = myRes,
+                                             algorithm = 4,
+                                             method = "igraph", 
+                                             leiden_objective_function = "CPM")
+```
+
+**Note: using Leiden algo**
+
+```{r, echo=FALSE}
+# setting cluster colors
+cl_cols_perRes <- sapply(
+  grep(pattern = "^snn_rpca_res.", colnames(C4LVis_AllRawSO_FiltOutliers@meta.data), value = T),
+  function(res){
+    cols <- colorRampPalette(colors = brewer.pal(n = 9, name = "Set1"))
+    l <- length(levels(C4LVis_AllRawSO_FiltOutliers@meta.data[[res]]))
+    return(cols(l))
+  }
+)
+
+```
+
+---
+
+## Cluster Visualization
+
+### On rPCA-corrected umap
+
++ **From @lowest to highest resolution**
+
+```{r, fig.width=12, fig.height=9, echo=FALSE,message=FALSE, warning=FALSE}
+rPCA_cl_on_umpa <- sapply(grep(pattern = "^snn_rpca_res.0.", colnames(C4LVis_AllRawSO_FiltOutliers@meta.data), value = T), 
+       function(res){
+         DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+                 reduction = "umaprpca",
+                 group.by = res,
+                 cols = cl_cols_perRes[[res]], 
+                 label = T, 
+                 repel = T)+
+           theme_void()+
+           theme(text = element_text(face = "bold"),
+                 plot.title = element_text(size = 16, hjust = .5))+ 
+           NoLegend()
+       }
+)
+wrap_plots(rPCA_cl_on_umpa, ncol = 3)
+```
+
++ **From @lowest to highest resolution | split by genotype**
+
+```{r, fig.width=12, fig.height=11, echo=FALSE,message=FALSE, warning=FALSE}
+rPCA_cl_on_umpa <- sapply(grep(pattern = "^snn_rpca_res.0.", colnames(C4LVis_AllRawSO_FiltOutliers@meta.data), value = T), 
+       function(res){
+         DimPlot(object = C4LVis_AllRawSO_FiltOutliers,
+                 reduction = "umaprpca",
+                 group.by = res,
+                 cols = cl_cols_perRes[[res]], 
+                 label = T, 
+                 repel = T,
+                 split.by = "genotype")+
+           theme_void()+
+           theme(text = element_text(face = "bold"),
+                 plot.title = element_text(size = 16, hjust = .5))+ 
+           NoLegend()
+       }
+)
+wrap_plots(rPCA_cl_on_umpa, ncol = 2)
+```
+
+
+
+### On slide
+
++ **from lowest to highest resolution**
+
+```{r, fig.width=12, fig.height=12, echo=FALSE}
+sapply(
+  grep(pattern = "^snn_rpca_res.", colnames(C4LVis_AllRawSO_FiltOutliers@meta.data), value = TRUE),
+  function(res){
+    C4LVis_AllRawSO_FiltOutliers@meta.data |> 
+      ggplot(aes(x = x_or_scaled, y = y_or_scaled))+
+      geom_point(
+        aes(colour = .data[[res]]),
+        size = .3
+      )+
+      facet_wrap(~orig.ident, ncol = 8)+
+      theme_linedraw()+
+      theme(panel.grid = element_blank(),
+            axis.title = element_blank(),
+            axis.text = element_blank(),
+            axis.ticks = element_blank(),
+            strip.text = element_text(face = "bold"),
+            plot.title = element_text(hjust = .5, face = "bold", size = 16))+
+      coord_equal()+
+      ggtitle(res)+
+      scale_color_manual(values = cl_cols_perRes[[res]])+
+      guides(colour = guide_legend(override.aes = list(size = 6)))
+  },
+  simplify = FALSE
+)
+```
+
+---
+
+## Basic metrics in clusters
+
+### nUMIs per cluster
+
+```{r, fig.width=12, fig.height=5, echo=FALSE}
+C4LVis_AllRawSO_FiltOutliers@meta.data |> 
+  ggplot(aes(x = snn_rpca_res.0.1,y = nCount_Spatial))+
+  geom_jitter(height = 0, width = .2, size = .1)+
+  geom_boxplot(width = .2, outlier.colour = "indianred1")+
+  ggtitle("nUMIs in each clusters @ resolution 0.1")+
+  scale_y_log10()+
+  theme_linedraw()+
+  theme(axis.text = element_text(face = "bold"),
+        axis.title = element_text(face = "bold"),
+        panel.grid = element_blank(),
+        plot.title = element_text(size = 14, face = "bold", color = "steelblue4", hjust = .5),
+        plot.caption = element_text(colour = "grey25", face = "italic"))+
+  geom_hline(yintercept = 500, linetype = "dashed", linewidth = .2, colour = "red")+
+  labs(caption = "(Red line indicates 500 UMI)")
+```
+
+### nb of detected genes per cluster
+
+```{r, fig.width=12, fig.height=5, echo=FALSE}
+C4LVis_AllRawSO_FiltOutliers@meta.data |> 
+  mutate(nFeature_Spatial_log10 = log10(nFeature_Spatial)) |> 
+  ggplot(aes(x = snn_rpca_res.0.1,y = nFeature_Spatial_log10))+
+  geom_jitter(height = 0, width = .2, size = .1)+
+  geom_boxplot(width = .2, outlier.colour = "indianred1")+
+  ggtitle("Nb of genes in each clusters @ resolution 0.1")+
+  # scale_y_log10()+
+  theme_linedraw()+
+  theme(axis.text = element_text(face = "bold"),
+        axis.title = element_text(face = "bold"),
+        panel.grid = element_blank(),
+        plot.title = element_text(size = 14, face = "bold", color = "steelblue4", hjust = .5),
+        plot.caption = element_text(colour = "grey25", face = "italic"))+
+  geom_hline(yintercept = log10(500), linetype = "dashed", linewidth = .2, colour = "red")+
+  geom_hline(yintercept = log10(300), linetype = "dashed", linewidth = .2, colour = "steelblue1")+
+  labs(caption = "(Red and blue lines indicate 500 and 300, respectively)")
+```
+
+
+### On rPCA-corrected umap
+
+#### nUMIs
+
+```{r, fig.width=8, fig.height=6, echo=FALSE}
+cbind(C4LVis_AllRawSO_FiltOutliers@meta.data,
+      C4LVis_AllRawSO_FiltOutliers@reductions$umaprpca@cell.embeddings) |> 
+  mutate(nCount_Spatial_log10 = log10(nCount_Spatial)) |> 
+  arrange(desc(nCount_Spatial_log10)) |> 
+  ggplot(aes(x = umaprpca_1, y = umaprpca_2))+
+  geom_point(aes(color = nCount_Spatial_log10), size = .1)+
+  scale_color_gradient2(low = "navy", high = "red", mid = "white", midpoint = 3)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5),
+        legend.position = "bottom")+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)
+```
+
+#### Nb of detected genes
+
+```{r, fig.width=8, fig.height=6, echo=FALSE}
+cbind(C4LVis_AllRawSO_FiltOutliers@meta.data,
+      C4LVis_AllRawSO_FiltOutliers@reductions$umaprpca@cell.embeddings) |> 
+  mutate(nFeature_Spatial_log10 = log10(nFeature_Spatial)) |> 
+  arrange(desc(nFeature_Spatial_log10)) |> 
+  ggplot(aes(x = umaprpca_1, y = umaprpca_2))+
+  geom_point(aes(color = nFeature_Spatial_log10), size = .1)+
+  scale_color_gradient2(low = "navy", high = "red", mid = "white", midpoint = 2.75)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5),
+        legend.position = "bottom")+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)
+```
+
+
+```{r, fig.width=12, fig.height=7, echo=FALSE}
+cbind(C4LVis_AllRawSO_FiltOutliers@meta.data,
+      C4LVis_AllRawSO_FiltOutliers@reductions$umaprpca@cell.embeddings) |> 
+  mutate(nFeature_Spatial_log10 = log10(nFeature_Spatial)) |> 
+  arrange(desc(nFeature_Spatial_log10)) |> 
+  ggplot(aes(x = umaprpca_1, y = umaprpca_2))+
+  geom_point(aes(color = nFeature_Spatial_log10), size = .1)+
+  scale_color_gradient2(low = "navy", high = "red", mid = "white", midpoint = 2.75)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5),
+        legend.position = "bottom",
+        strip.text = element_text(size = 14, face = "bold"))+
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = .25)+
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = .25)+
+  facet_wrap(~snn_rpca_res.0.1, ncol = 5)
+```
+
+
+---
+
+## Save Processed data
+
+```{r, eval=FALSE}
+C4LVis_AllRawSO_FiltOutliers <- JoinLayers(object = C4LVis_AllRawSO_FiltOutliers, assay = "Spatial")
+```
+
+
+```{r, eval=FALSE}
+saveRDS(C4LVis_AllRawSO_FiltOutliers, file = "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/varR/mergedSO/C4LVis_AllRawSO_FiltOutliers_lab_batch_rPCA.rds")
+```
+
+---
+
+<details>
+
+  <summary>**SessionInfo**</summary>
+  
+```{r, echo=FALSE}
+sessionInfo()
+```
+
+</details>
+    
+
+
+
+
+
+
+
+

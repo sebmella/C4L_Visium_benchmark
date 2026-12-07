@@ -1,0 +1,1016 @@
+---
+title: "C4L post DGEA PER LAB | Cortex"
+author: "S__M"
+date: "LastCompiled: `r format(Sys.time(), '%d %B, %Y')`"
+output: 
+  html_document:
+    theme: cosmo
+---
+
+```{r setup, include=FALSE}
+# chunk options
+knitr::opts_chunk$set(comment = "", warning = F, message = F)
+# loading required libraries
+library(Seurat)
+library(clustree)
+
+library(UpSetR)
+
+library(scran)
+library(scater)
+library(limma)
+library(muscat)
+library(SingleCellExperiment)
+library(edgeR)
+
+library(tidyr)
+library(dplyr)
+library(tibble)
+library(ggplot2)
+library(purrr)
+
+
+library(cowplot)
+library(RColorBrewer)
+library(viridis)
+library(gplots)
+library(patchwork)
+library(ggalluvial)
+library(ggrepel)
+library(pheatmap)
+library(GGally)
+
+library(clusterProfiler)
+library(enrichplot)
+library(org.Mm.eg.db)
+library(msigdbr)
+```
+
+```{r, echo=FALSE}
+heatmap_cols <- colorRampPalette(c("dodgerblue1", "white","indianred1", "firebrick1"))(5)
+```
+
+
+---
+
+---
+
+```{r required function, echo=FALSE}
+mod_res_tab <- function(tab){
+  tab$dir <- ifelse(tab$p_adj.loc <= 0.05 & tab$logFC > 0, "UP",
+                       ifelse(tab$p_adj.loc <= 0.05 & tab$logFC < 0, "DN", "not_de"))
+  tab$stat <- sign(tab$logFC) * -log10(tab$p_val)
+  return(tab)
+}
+```
+
+```{r plotvolcanofunct, echo=FALSE}
+plotVolcano <- function(res_tab, cl = "", lab = ""){
+  # test
+  # print(cl)
+  
+  res_tab_red <- res_tab[res_tab$dir %in% c("UP", "DN"),]
+  
+  
+  if (nrow(res_tab_red) > 40) {
+    res_tab_red <- res_tab[res_tab$dir %in% c("UP", "DN"),]
+    res_tab_red <- res_tab_red[order(res_tab_red$p_adj.loc),]
+    res_tab_red<- do.call(rbind,
+                          lapply(split(res_tab_red, f = res_tab_red$dir), function(tab){
+                            tab <- head(tab[order(tab$p_adj.loc, decreasing = FALSE),], 15)
+                          }
+                          )
+    )
+    
+  }
+  ggplot(res_tab, aes(x = logFC, y = -log10(p_adj.loc)))+
+    geom_point(aes(color = dir), alpha = .5, size = .5)+
+    scale_color_manual(values = c("DN" = "cyan4", "not_de" = "grey20", "UP" = "firebrick1"))+
+    theme_linedraw()+
+    geom_vline(xintercept = c(-1,1), linetype = "dashed", linewidth = .5)+
+    geom_hline(yintercept = -log10(0.05), linetype = "dashed", linewidth = .5)+
+    theme(legend.position = "bottom",
+          panel.grid = element_blank())+
+    geom_text_repel(data = res_tab_red,
+                    aes(label = gene),
+                    box.padding = 0.5,
+                    max.overlaps = Inf,
+                    size = 4)+
+    ggtitle(paste("DEG in region", cl, "in", lab))+
+    theme(plot.title = element_text(size = 12, face = "bold", color = "steelblue4", hjust = .5))+
+    guides(color = guide_legend(override.aes = list(size = 3)))
+}
+```
+
+---
+
+## load seurat object with all samples unfiltered
+
+
+```{r}
+C4LVis_AllRawSO_FiltOutliers <- readRDS("~/Documents/Projets/C4L_Visium_CLEAN/varR/mergedSO/C4LVis_AllRawSO_FiltOutliers_lab_batch_rPCA.rds")
+```
+
+```{r}
+C4LVis_AllRawSO_FiltOutliers$orig.ident <- factor(
+  C4LVis_AllRawSO_FiltOutliers$orig.ident,
+  levels = unique(C4LVis_AllRawSO_FiltOutliers$orig.ident[order(C4LVis_AllRawSO_FiltOutliers$lab, C4LVis_AllRawSO_FiltOutliers$genotype)])
+  )
+```
+
+```{r}
+source(file = "~/Documents/Projets/C4L_Visium_CLEAN/forCode/C4Lcolors.R")
+```
+
+
+```{r setting theme, include=FALSE}
+my_theme <- theme_linedraw() +
+  theme(text = element_text(face = "bold"),
+        panel.grid = element_blank(),
+        plot.title = element_text(hjust = .5))
+```
+
+
+### Aggregate data per sample (for visualization)
+
+
+```{r}
+C4LVis_AllRawSO_FiltOutliers$lab.mouseId.Genot.reg <- paste(
+  C4LVis_AllRawSO_FiltOutliers$lab,
+  C4LVis_AllRawSO_FiltOutliers$mouseId,
+  C4LVis_AllRawSO_FiltOutliers$genotype,
+  C4LVis_AllRawSO_FiltOutliers$manual_annot,
+  sep = "_"
+)
+```
+
+```{r}
+C4L_AllAggr <- Seurat::AggregateExpression(object = C4LVis_AllRawSO_FiltOutliers, 
+                                           assays = "Spatial", 
+                                           return.seurat = T,
+                                           group.by = "lab.mouseId.Genot.reg")
+```
+
+
+## Loading DGEA results
+
+```{r}
+load(file = "~/Documents/Projets/C4L_Visium_CLEAN/varR/deg_test/MUTvsWT_perLab_muscat_edgeR_DSres_int.rdata")
+```
+
+### Adding info to results
+
+
+```{r}
+for(lab in names(MUTvsWT_perLab_muscat_edgeR_DSres_int)){
+  for(reg in names(MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD)){
+    # cat("lab=", lab,"region=",reg, "\n")
+    res_tab <- MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD[[reg]]
+    res_tab <- mod_res_tab(tab = res_tab)
+    res_tab$lab <- lab
+    MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD[[reg]] <- res_tab
+  }
+}
+```
+
+```{r}
+sapply(names(MUTvsWT_perLab_muscat_edgeR_DSres_int), 
+       function(lab){
+         MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD$cortex |> 
+           summarise(
+             nb_up = sum(dir == "UP"),
+             nb_dn = sum(dir == "DN"),
+             nb_up_lfc1 = sum(dir == "UP" & logFC >= 1),
+             nb_dn_lfc1 = sum(dir == "DN" & logFC <= -1),
+           )
+       }
+       )
+```
+
+## nb of spot in cortex
+
+```{r}
+C4LVis_AllRawSO_FiltOutliers@meta.data |> 
+  filter(manual_annot == "cortex") |> 
+  count(lab, manual_annot,orig.ident, name = "nb_spot")
+```
+
+```{r, fig.align='center', fig.width=9, fig.height=7}
+C4LVis_AllRawSO_FiltOutliers@meta.data |> 
+  filter(manual_annot == "cortex") |> 
+  mutate(mouseId = paste0("m", mouseId)) |> 
+  count(lab, manual_annot, orig.ident, mouseId, genotype, name = "nb_spot") |> 
+  ggplot(aes(x = lab, y = nb_spot, fill = genotype))+
+  geom_bar(stat = "identity", color = "black")+
+  geom_text(aes(label = paste0(mouseId, "\n(", nb_spot,")")),
+            position = position_stack(vjust = 0.5),
+            size = 3)+
+  scale_fill_manual(values = genot_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        text = element_text(face= "bold"))
+```
+
+```{r}
+genot_batch_cols <- c(
+  wt_b2 = "deeppink1",
+  "5xFAD_b1" = brewer.pal(n = 8, name = "Blues")[3],
+  "5xFAD_b2" = brewer.pal(n = 8, name = "Blues")[6]
+)
+```
+
+
+```{r, fig.align='center', fig.width=9, fig.height=7}
+C4LVis_AllRawSO_FiltOutliers@meta.data |> 
+  filter(manual_annot == "cortex") |> 
+  mutate(mouseId = paste0("m", mouseId)) |> 
+  count(lab, manual_annot, orig.ident, mouseId, genotype,batch, name = "nb_spot") |> 
+  mutate(
+    genot_batch = paste(genotype, batch, sep = "_")
+  ) |> 
+  ggplot(aes(x = lab, y = nb_spot, fill = genot_batch))+
+  geom_bar(stat = "identity", color = "black")+
+  geom_text(aes(label = paste0(mouseId, "\n(", nb_spot,")")),
+            position = position_stack(vjust = 0.5),
+            size = 3)+
+  scale_fill_manual(values = genot_batch_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        text = element_text(face= "bold"))
+```
+
+## Sum UMI in samples in cortex
+
+```{r, fig.width=12, fig.height=12}
+C4LVis_AllRawSO_FiltOutliers@meta.data |> 
+  filter(manual_annot == "cortex") |> 
+  group_by(orig.ident, lab, mouseId, genotype, batch) |> 
+  summarise(
+    total_umi = sum(nCount_Spatial),
+    total_umi_log10 = round(log10(sum(nCount_Spatial)),2),
+    .groups = "drop_last"
+  ) |> 
+  mutate(
+    genot_batch = paste(genotype, batch, sep = "_"),
+    mouseId = paste0("m", mouseId)
+  ) |> 
+  ggplot(
+    aes(x = lab, y = total_umi, fill = genot_batch)
+  )+
+  geom_col(color = "black")+
+  geom_text(aes(label = mouseId),
+            position = position_stack(vjust = 0.5),
+            size = 3)+
+  scale_fill_manual(values = genot_batch_cols)+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        text = element_text(face= "bold"))
+```
+
+
+```{r}
+source(file = "~/Documents/Projets/C4L_Visium_CLEAN/functions/plot_uniq_cl.R")
+```
+
+```{r, fig.width=12, fig.height=12}
+plot_uniq_cl(
+  so = C4LVis_AllRawSO_FiltOutliers, res = "manual_annot", cl = "cortex", col = F
+)
+```
+
+---
+
+## Dispersion
+
+```{r}
+for(lab in paste0("L",1:6)){
+  edgeR::plotQLDisp(MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$fit$cortex, 
+             main = paste(lab, "cortex", sep = "_"))
+}
+```
+
+
+
+---
+
+## Volcanoplot in cortex
+
+```{r}
+cortex_volcano_ls <- sapply(paste0("L",1:6), 
+                            function(lab){
+                              plotVolcano(
+                                res_tab = MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD$cortex,
+                                cl = "cortex",
+                                lab = lab
+                              )
+                            }, simplify = F)
+```
+
+
+```{r, fig.width=12, fig.height=10}
+wrap_plots(cortex_volcano_ls, ncol = 3)
+```
+
+
+```{r}
+cortex_up_genes_lfc1 <- sapply(paste0("L",1:6), 
+                               function(lab){
+                                 MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD$cortex |> 
+                                   filter(dir == "UP" & logFC > 1) |> 
+                                   pull(gene)
+                               }
+)
+```
+
+```{r, fig.width=13, fig.height=8}
+upset(
+  fromList(cortex_up_genes_lfc1), nsets = length(cortex_up_genes_lfc1), order.by = "freq", text.scale = 3
+)
+```
+
+---
+
+## GSEA
+
+### Hallmark
+
+```{r}
+msigdb_H_mm <-  msigdbr(species = "Mus musculus",
+                        collection = "H") |> 
+  dplyr::select(gs_name, gene_symbol)
+```
+
+
+```{r}
+gene_for_GSEA_perLab <- sapply(names(MUTvsWT_perLab_muscat_edgeR_DSres_int), 
+                               function(lab){
+                                 MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD$cortex |> 
+                                   dplyr::arrange(desc(stat)) |> 
+                                   dplyr::select(gene, stat) |> 
+                                   tibble::deframe()
+                               },
+                               simplify = F)
+```
+
+
+```{r, message=FALSE, warning=FALSE, eval=FALSE}
+gsea_H_res_perLab <- sapply(gene_for_GSEA_perLab, 
+                            function(gene2GSEA){
+                              GSEA(geneList = gene2GSEA,
+                                   TERM2GENE = msigdb_H_mm,
+                                   pvalueCutoff = 1,
+                                   verbose = F)
+                            }
+)
+```
+
+```{r, eval=FALSE}
+saveRDS(gsea_H_res_perLab, file = "~/Documents/Projets/C4L_Visium_CLEAN/varR/deg_test/gsea_H_res_perLab.rds")
+```
+
+```{r, echo=FALSE}
+gsea_H_res_perLab <- readRDS(file = "~/Documents/Projets/C4L_Visium_CLEAN/varR/deg_test/gsea_H_res_perLab.rds")
+```
+
+```{r, eval=FALSE}
+# write hallmark gsea results in csv 
+sapply(names(gsea_H_res_perLab), function(lab){
+  write.csv2(
+    x = gsea_H_res_perLab[[lab]]@result,
+    file = paste0(
+      "~/Documents/Projets/C4L_Visium_CLEAN/output/table/gsea_res/",
+      lab,
+      "_gsea_H_res.csv"
+    ),
+    quote = F,
+    row.names = F
+  )
+})
+```
+
+
+
+```{r, fig.width=12, fig.height=8}
+sapply(names(gsea_H_res_perLab), 
+       function(lab){
+         dotplot(gsea_H_res_perLab[[lab]], 
+                 showCategory = 20, 
+                 x="NES")+
+           ggtitle(paste("Hallmark GSEA results in", lab))+
+           theme(text = element_text(face = "bold"),
+                 plot.title = element_text(size = 14, hjust = .5, colour = "grey50"))
+       }, simplify = F)
+```
+
+```{r}
+GSEA_H_stat_perLab <- sapply(names(gsea_H_res_perLab), 
+                             function(lab){
+                               gsea_H_res_perLab[[lab]]@result |> 
+                                 dplyr::select(ID, NES, p.adjust) |> 
+                                 mutate(enriched = p.adjust <= .05,
+                                        lab = lab)
+                             },
+                             simplify = FALSE)
+```
+
+```{r}
+GSEA_H_stat_perLab_df <- do.call(rbind, GSEA_H_stat_perLab)
+```
+
+```{r}
+table(
+  lab = GSEA_H_stat_perLab_df$lab,
+  enriched = GSEA_H_stat_perLab_df$enriched
+)
+```
+```{r}
+enriched_H_ls <- sapply(GSEA_H_stat_perLab,
+                        function(H_res){
+                          return(H_res$ID[H_res$enriched])
+                        }, simplify = F)
+```
+
+```{r, fig.width=9, fig.height=6}
+upset(fromList(enriched_H_ls), nsets = length(enriched_H_ls), sets.bar.color = lab_cols, text.scale = 2)
+```
+
+```{r}
+enriched_H <- unique(unlist(enriched_H_ls))
+```
+
+
+
+```{r}
+sel_hallmark <- GSEA_H_stat_perLab_df |>
+  group_by(ID) |>
+  summarise(
+    nb_enriched = sum(enriched)
+  ) |>
+  filter(nb_enriched>0) |>
+  arrange(desc(nb_enriched)) |>
+  pull(ID)
+```
+
+
+```{r, fig.width=12, fig.height=14}
+GSEA_H_stat_perLab_df |> 
+  filter(ID %in% enriched_H) |>
+  mutate(ID = factor(ID, levels = sel_hallmark)) |>
+  ggplot(
+    aes(x = NES, y = lab, fill = lab, shape = enriched)
+    )+
+  geom_jitter(width =0, height = .2, size = 2, alpha = 1)+
+  scale_fill_manual(values = lab_cols)+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"),
+        axis.text.y = element_text(size = 5),
+        strip.text.y.right = element_text(angle = 0, color = "grey10", hjust = 0),
+        strip.background = element_rect(fill = NA, color = NA))+
+  scale_shape_manual(values = c("FALSE" = 25, "TRUE" = 21))+
+  guides(fill = guide_legend(override.aes = list(shape = 21)))+
+  facet_grid(ID~.,  scale = "free_y")
+```
+
+Heatmap version
+
+```{r}
+test = GSEA_H_stat_perLab_df |>
+  filter(ID %in% enriched_H) |>
+  dplyr::select(ID, lab, NES, enriched) |> 
+  mutate(NES = ifelse(enriched, NES, NA)) |> 
+  dplyr::select(ID, lab, NES) %>%
+  pivot_wider(names_from = lab, values_from = NES) |> 
+  mutate(ID = gsub("HALLMARK_", "H_", ID)) |> 
+  tibble::column_to_rownames(var = "ID")
+```
+
+
+```{r}
+# Reshape: one row per Description, one column per lab
+mat_df <- GSEA_H_stat_perLab_df |>
+  filter(ID %in% enriched_H) |>
+  dplyr::select(ID, lab, NES) %>%
+  pivot_wider(names_from = lab, values_from = NES) |> 
+  mutate(ID = gsub("HALLMARK_", "H_", ID)) |> 
+  tibble::column_to_rownames(var = "ID")
+```
+
+
+
+```{r, fig.width=8, fig.height=6}
+# Plot (NA = term not present in that lab)
+mat <- as.matrix(test)
+hc  <- hclust(dist(replace(mat, is.na(mat), 0)))
+pheatmap(
+  test,
+  color = rev(brewer.pal(n = 5, name = "Spectral")),
+  cluster_cols = FALSE,
+  cluster_rows = hc,
+  na_col = "grey25",
+  fontsize_row = 11,
+  cellwidth = 25, cellheight = 12,
+  angle_col = 0
+)
+```
+
+
+### GO BP
+
+
+```{r, eval=FALSE}
+gobp_res_perLab <- sapply(gene_for_GSEA_perLab, 
+                          function(gene2GSEA){
+                            go_res <- gseGO(gene2GSEA, 
+                                            ont = "BP",
+                                            OrgDb = org.Mm.eg.db, 
+                                            keyType = "SYMBOL")
+                            go_res <- clusterProfiler::simplify(go_res,
+                                                                cutoff = 0.7,
+                                                                by = "p.adjust",
+                                                                select_fun = min,
+                                                                measure = "Wang")
+                            return(go_res)
+                          }
+)
+```
+
+```{r, eval=FALSE}
+saveRDS(gobp_res_perLab, file = "~/Documents/Projets/C4L_Visium_CLEAN/varR/deg_test/gobp_res_perLab.rds")
+```
+
+```{r, echo=FALSE}
+gobp_res_perLab <- readRDS(file = "~/Documents/Projets/C4L_Visium_CLEAN/varR/deg_test/gobp_res_perLab.rds")
+```
+
+```{r, fig.width=12, fig.height=12}
+sapply(names(gobp_res_perLab), 
+       function(lab){
+         dotplot(gobp_res_perLab[[lab]], 
+                 showCategory = 20, 
+                 x="NES")+
+           ggtitle(paste("GO BP GSEA results in", lab))+
+           theme(text = element_text(face = "bold"),
+                 plot.title = element_text(size = 14, hjust = .5, colour = "grey50"))
+       }, simplify = F)
+```
+
+```{r}
+GOBP_stat_perLab <- sapply(names(gobp_res_perLab), 
+                             function(lab){
+                               gobp_res_perLab[[lab]]@result |> 
+                                 dplyr::select(Description, NES, p.adjust) |> 
+                                 mutate(enriched = p.adjust <= .05,
+                                        lab = lab)
+                             },
+                             simplify = FALSE)
+```
+
+```{r}
+GOBP_stat_perLab_df <- do.call(rbind, GOBP_stat_perLab)
+```
+
+```{r}
+goTerm_lab_matrix <- as.data.frame.array(
+  table(GOBP_stat_perLab_df$Description,
+      GOBP_stat_perLab_df$lab)
+)
+goTerm_lab_matrix$nb_lab_in <- rowSums(goTerm_lab_matrix)
+goTerm_lab_matrix <- goTerm_lab_matrix[order(goTerm_lab_matrix$nb_lab_in, decreasing = T),]
+```
+
+```{r}
+table(goTerm_lab_matrix$nb_lab_in)
+```
+
+
+```{r}
+in_all_lab <- rownames(goTerm_lab_matrix)[goTerm_lab_matrix$nb_lab_in == 6]
+```
+
+```{r}
+go_term_or <- GOBP_stat_perLab_df |> 
+  filter(Description %in% in_all_lab) |>
+  group_by(Description) |> 
+  summarise(go_term_med = median(NES)) |> 
+  arrange(desc(go_term_med)) |> 
+  pull(Description)
+```
+
+
+
+```{r, fig.width=12, fig.height=16}
+GOBP_stat_perLab_df |>
+  filter(Description %in% in_all_lab) |>
+  mutate(Description = factor(Description, levels = go_term_or)) |> 
+    ggplot(
+    aes(x = NES, y = lab, fill = lab)
+    )+
+  geom_jitter(width =0, height = .2, size = 2, alpha = 1, shape = 21)+
+  scale_fill_manual(values = lab_cols)+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"),
+        axis.text.y = element_text(size = 5),
+        strip.text.y.right = element_text(angle = 0, color = "grey10", hjust = 0),
+        strip.background = element_rect(fill = NA, color = NA))+
+  guides(fill = guide_legend(override.aes = list(shape = 21)))+
+  facet_grid(Description ~.,  scale = "free_y")
+
+  # ggplot(
+  #   aes(x = NES, y = Description, fill = lab)
+  #   )+
+  # geom_jitter(width =0, height = .2, size = 2, alpha = 2/3, shape = 21)+
+  # # geom_boxplot(outliers = F, fill = NA)+
+  # scale_fill_manual(values = lab_cols)+
+  # theme_linedraw()+
+  # theme(text = element_text(face = "bold"),
+  #       strip.background = element_blank())+
+  # guides(fill = guide_legend(override.aes = list(shape = 21)))+
+  # facet_grid(Description ~ .)
+```
+
+Heatmap
+
+
+```{r, fig.width=16, fig.height=12}
+# Plot (NA = term not present in that lab)
+GOBP_stat_perLab_df |>
+  filter(Description %in% in_all_lab) |>
+  dplyr::select(Description, lab, NES) %>%
+  pivot_wider(names_from = lab, values_from = NES) |> 
+  tibble::column_to_rownames(var = "Description") |> 
+pheatmap(
+  color = brewer.pal(n = 5, name = "Reds"),
+  cluster_cols = FALSE,
+  cluster_rows = TRUE,
+  na_col = "grey50",
+  fontsize_row = 12,
+  cellwidth = 20, cellheight = 12
+)
+```
+
+---
+
+
+```{r}
+in_5_lab <- rownames(goTerm_lab_matrix)[goTerm_lab_matrix$nb_lab_in == 5]
+```
+
+```{r}
+go_term_or <- GOBP_stat_perLab_df |> 
+  filter(Description %in% in_5_lab) |>
+  group_by(Description) |> 
+  summarise(go_term_med = median(NES)) |> 
+  arrange(desc(go_term_med)) |> 
+  pull(Description)
+```
+
+
+
+```{r, fig.width=12, fig.height=16}
+GOBP_stat_perLab_df |>
+  filter(Description %in% in_5_lab) |>
+  mutate(Description = factor(Description, levels = go_term_or)) |> 
+      ggplot(
+    aes(x = NES, y = lab, fill = lab)
+    )+
+  geom_jitter(width =0, height = .2, size = 2, alpha = 1, shape = 21)+
+  scale_fill_manual(values = lab_cols)+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"),
+        axis.text.y = element_text(size = 5),
+        strip.text.y.right = element_text(angle = 0, color = "grey10", hjust = 0),
+        strip.background = element_rect(fill = NA, color = NA))+
+  guides(fill = guide_legend(override.aes = list(shape = 21)))+
+  facet_grid(Description ~.,  scale = "free_y")
+
+  # ggplot(
+  #   aes(x = NES, y = Description, fill = lab)
+  #   )+
+  # geom_jitter(width =0, height = .2, size = 2, alpha = 2/3, shape = 21)+
+  # # geom_boxplot(outliers = F, fill = NA)+
+  # scale_fill_manual(values = lab_cols)+
+  # theme_linedraw()+
+  # theme(text = element_text(face = "bold"),
+  #       strip.background = element_blank())+
+  # guides(fill = guide_legend(override.aes = list(shape = 21)))+
+  # facet_grid(Description ~ .,  scale = "free_y")
+```
+
+
+Heatmap
+
+```{r}
+# Reshape: one row per Description, one column per lab
+mat_df <- GOBP_stat_perLab_df |>
+  filter(Description %in% in_5_lab) |>
+  dplyr::select(Description, lab, NES) %>%
+  pivot_wider(names_from = lab, values_from = NES)
+
+mat <- as.matrix(mat_df[, -1])
+rownames(mat) <- mat_df$Description
+```
+
+
+```{r, fig.width=12, fig.height=12}
+# Plot (NA = term not present in that lab)
+pheatmap(
+  mat,
+  color = colorRampPalette(c("dodgerblue1", "white","purple", "firebrick1"))(5),
+  cluster_cols = FALSE,
+  cluster_rows = TRUE,
+  na_col = "grey50",
+  fontsize_row = 12,
+  cellwidth = 20, cellheight = 12
+)
+```
+
+
+```{r}
+in_4_lab <- rownames(goTerm_lab_matrix)[goTerm_lab_matrix$nb_lab_in == 4]
+```
+
+```{r}
+go_term_or <- GOBP_stat_perLab_df |> 
+  filter(Description %in% in_4_lab) |>
+  group_by(Description) |> 
+  summarise(go_term_med = median(NES)) |> 
+  arrange(desc(go_term_med)) |> 
+  pull(Description)
+```
+
+
+
+```{r, fig.width=12, fig.height=12}
+GOBP_stat_perLab_df |>
+  filter(Description %in% in_4_lab) |>
+  mutate(Description = factor(Description, levels = go_term_or)) |> 
+  ggplot(
+    aes(x = NES, y = Description, fill = lab)
+    )+
+  geom_jitter(width =0, height = .2, size = 2, alpha = 2/3, shape = 21)+
+  # geom_boxplot(outliers = F, fill = NA)+
+  scale_fill_manual(values = lab_cols)+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"),
+        strip.background = element_blank())+
+  guides(fill = guide_legend(override.aes = list(shape = 21)))+
+  facet_grid(Description ~ .,  scale = "free_y")
+```
+
+
+Heatmap
+
+```{r}
+# Reshape: one row per Description, one column per lab
+mat_df <- GOBP_stat_perLab_df |>
+  filter(Description %in% in_4_lab) |>
+  dplyr::select(Description, lab, NES) %>%
+  pivot_wider(names_from = lab, values_from = NES)
+
+mat <- as.matrix(mat_df[, -1])
+rownames(mat) <- mat_df$Description
+```
+
+
+```{r, fig.width=12, fig.height=12}
+# Plot (NA = term not present in that lab)
+pheatmap(
+  mat,
+  color = colorRampPalette(c("dodgerblue1", "white","purple", "firebrick1"))(5),
+  cluster_cols = FALSE,
+  cluster_rows = TRUE,
+  na_col = "grey50",
+  fontsize_row = 12,
+  cellwidth = 20, cellheight = 12
+)
+```
+
+
+---
+
+## Comparing gene stat between lab
+
+```{r}
+stat_perLab <- sapply(names(MUTvsWT_perLab_muscat_edgeR_DSres_int),
+                      function(lab){
+                        MUTvsWT_perLab_muscat_edgeR_DSres_int[[lab]]$table$group_idm5xFAD$cortex |>
+                          mutate(
+                            up_lfc1 = (dir == "UP" & logFC >= 1),
+                            dn_lfc1 = (dir == "DN" & logFC <= -1)
+                          ) |>
+                          dplyr::select(gene, stat, up_lfc1, dn_lfc1) |>
+                          arrange(desc(stat)) |>
+                          rename_with(~ paste(.x, lab, sep = "."), -gene)   # keep 'gene' as the key
+                      },
+                      simplify = FALSE)
+
+# keeps all genes found in at least one lab (NA where a lab lacks the gene)
+stat_all <- reduce(stat_perLab, full_join, by = "gene")
+```
+
+```{r, warning=FALSE, message=FALSE, fig.width=10, fig.height=10}
+m <- ggpairs(
+  data = stat_all[,grep("stat.", colnames(stat_all), fixed = T)],
+  lower = list(continuous = wrap("points", size = .1, alpha = .5)),
+  diag = list(continuous = "blankDiag"),
+  upper = list(continuous = wrap('cor', size = 6, color = "black", method = "spearman")))+
+  theme_linedraw()+
+  theme(strip.text = element_text(size = 12, face = "bold"),
+        panel.grid = element_blank())
+for(i in 2:m$nrow){
+  for(j in 1:(i-1)){
+    m[i,j] <- m[i,j] + geom_abline(slope = 1, linetype = "dashed", color = "firebrick1")
+  }
+}
+print(m)
+```
+
+
+```{r}
+stat_SpearmanCC <- cor(stat_all[,grep("stat.", colnames(stat_all), fixed = T)], method = "spearman",
+                       use = "pairwise.complete.obs")
+```
+
+```{r}
+pheatmap(stat_SpearmanCC*100, display_numbers = T)
+```
+
+
+
+```{r}
+stat_all |> 
+  mutate(
+    up_overlap = paste(up_lfc1.L1, up_lfc1.L2, sep = "_"),
+    dn_overlap = paste(dn_lfc1.L1, dn_lfc1.L2, sep = "_"),
+    overlap = paste(up_overlap, dn_overlap, sep = "__")
+  ) |> 
+  ggplot(
+    aes(x = stat.L1, y = stat.L2)
+  )+
+  geom_point(aes(colour = overlap))
+```
+
+
+
+
+---
+
+## heatmap
+
+```{r}
+# mat4hm <- ScaleData(GetAssayData(C4L_AllAggr, assay = "Spatial", layer = "data"), 
+#                     features = unique(unlist(cortex_up_genes_lfc1)))
+# mat4hm <- mat4hm[,grep("cortex$", colnames(mat4hm), value = T)]
+mat4hm <- GetAssayData(C4L_AllAggr, assay = "Spatial", layer = "data")
+mat4hm <- mat4hm[unique(unlist(cortex_up_genes_lfc1)),grep("cortex$", colnames(mat4hm), value = T)]
+```
+
+```{r}
+annot_row <- stat_all |> 
+  tibble::column_to_rownames(var = "gene") |> 
+  dplyr::select(starts_with("up_"))
+annot_row <- annot_row[rownames(mat4hm),]*1
+```
+
+```{r}
+# all.equal(rownames(UP50_DN50), rownames(mat4hm))
+annot_col <- as.data.frame(do.call(rbind,sapply(colnames(mat4hm), function(x){strsplit(x, split = "-", fixed = T)})))
+colnames(annot_col) <- c("lab", "mouseId", "genotype", "region")
+annot_col <- annot_col[,c("lab",  "genotype")]
+
+annot_cols <- list(
+  "lab" = lab_cols,
+  "genotype" = genot_cols
+ )
+```
+
+```{r, fig.width=12, fig.height=25}
+pheatmap(mat4hm,
+         color = rev(colorRampPalette(colors = brewer.pal(n= 10, name = "RdGy"))(255)),
+         cluster_rows = T,
+         annotation_col = annot_col,
+         annotation_row = annot_row,
+         annotation_colors = annot_cols,
+         show_colnames = T,
+         fontsize_row = 8, 
+         scale = "row")
+```
+
+
+---
+
+## Bonus
+
+### amyloid-beta genes
+
+```{r}
+amyloid_beta_go_terms = GOBP_stat_perLab_df |> 
+  filter(p.adjust <= .05, Description %in% grep("amyloid-beta", GOBP_stat_perLab_df$Description, value = T)) |> 
+  pull(Description)
+```
+
+```{r}
+go_term_gene <- sapply(
+  unique(amyloid_beta_go_terms), 
+  function(go_term){
+    gobp_res_perLab$L5@result |> 
+      filter(Description == go_term) |> 
+      pull(core_enrichment) |> 
+      strsplit(split = "/", fixed = TRUE) |> 
+      unlist()
+  },simplify = T
+)
+```
+
+```{r}
+upset(data = fromList(go_term_gene))
+```
+
+do heatmap
+
+```{r}
+go_term_gene_df <- data.frame(
+  row.names = unique(unlist(go_term_gene))
+)
+for(n in names(go_term_gene)){
+  go_term_gene_df[,n] <- rownames(go_term_gene_df) %in% go_term_gene[[n]]
+}
+go_term_gene_df <- go_term_gene_df*1
+```
+
+```{r}
+mat4hm <- GetAssayData(C4L_AllAggr, assay = "Spatial",  layer = "data")[rownames(go_term_gene_df),]
+```
+
+```{r}
+# all.equal(rownames(UP50_DN50), rownames(mat4hm))
+annot_col <- as.data.frame(do.call(rbind,sapply(colnames(mat4hm), function(x){strsplit(x, split = "-", fixed = T)})))
+colnames(annot_col) <- c("lab", "mouseId", "genotype", "region")
+annot_col <- annot_col[,c("lab",  "genotype")]
+
+annot_cols <- list(
+  "lab" = lab_cols,
+  "genotype" = genot_cols
+ )
+```
+
+
+```{r, fig.width=12, fig.height=7}
+pheatmap(mat4hm[,grep(pattern = "cortex$", colnames(mat4hm))],
+         color = rev(colorRampPalette(colors = brewer.pal(n= 10, name = "RdGy"))(255)),
+         cluster_rows = T,
+         annotation_col = annot_col,
+         annotation_row = go_term_gene_df,
+         annotation_colors = annot_cols,
+         show_colnames = T,
+         fontsize_row = 12, 
+         scale = "row")
+```
+
+
+---
+
+### L6 specific genes
+
+```{r}
+l6_specific <- setdiff(
+  cortex_up_genes_lfc1$L6,
+  unlist(cortex_up_genes_lfc1[names(cortex_up_genes_lfc1) != "L6"])
+)
+
+
+H_ID_perLab <- sapply(GSEA_H_stat_perLab, 
+       function(res){
+  res |> 
+           filter(enriched) |> 
+           pull(ID)
+},simplify = F)
+
+```
+
+```{r}
+upset(fromList(H_ID_perLab), nsets = length(H_ID_perLab), order.by = "freq")
+```
+
+
+
+---
+
+<details>
+
+  <summary>**SessionInfo**</summary>
+  
+```{r, echo=FALSE}
+sessionInfo()
+```
+
+</details>
+    
+
+
+
+
+
+
+
+

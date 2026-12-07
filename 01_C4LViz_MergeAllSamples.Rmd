@@ -1,0 +1,129 @@
+---
+title: "C4L Visium | Merging all samples"
+author: "S__M"
+date: "LastCompiled: `r format(Sys.time(), '%d %B, %Y')`"
+output: 
+  html_document:
+    code_folding: show
+    theme: cosmo
+---
+
+```{r setup, include=FALSE}
+# chunk options
+knitr::opts_chunk$set(comment = "", eval = FALSE)
+# loading required libraries
+library(Seurat)
+
+library(scuttle)
+
+library(dplyr)
+library(ggplot2)
+library(cowplot)
+library(RColorBrewer)
+library(viridis)
+library(gplots)
+library(patchwork)
+library(reshape2)
+library(ggalluvial)
+library(ggrepel)
+```
+
+---
+
+**Creating a Seurat Object containing all Raw (_i.e_ not filtered) Seurat objects for each sample**
+
+
+---
+
+
+## loading individual Seurat objects store them in a list
+
+```{r setting directory, echo=FALSE}
+project_dir <- "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/"
+var_dir <- paste0(project_dir, "varR/individualSO/")
+```
+
+```{r}
+so_files <- list.files(path = var_dir)
+```
+
+```{r load sos}
+so_ls <- sapply(so_files,
+                function(sof){
+                  mget(load(paste0(var_dir, sof)))
+                }, USE.NAMES = F)
+```
+
+## Merging all samples into a single Seurat Object
+
+```{r}
+C4LVis_AllRawSO <- merge(x = so_ls[[1]],
+                         y = so_ls[-1])
+```
+
+
+Warning: Some cell names are duplicated across objects provided. Renaming to enforce unique cell names.
+Warning: Key ‘slice1_’ taken, using ‘l41697b_’ instead
+Warning: Key ‘slice1_’ taken, using ‘l41698a_’ instead
+Warning: Key ‘slice1_’ taken, using ‘l42442a_’ instead
+Warning: Key ‘slice1_’ taken, using ‘l42444b_’ instead
+Warning: Key ‘slice1_’ taken, using ‘l42445a_’ instead
+Warning: Key ‘slice1_’ taken, using ‘l42447b_’ instead
+Warning: Key ‘slice1_’ taken, using ‘l42448b_’ instead
+
+
+## Removing nUMIs & nGenes outliers (5xMADS)
+
+```{r}
+table(C4LVis_AllRawSO$umi_outlier_5xMADS)
+table(C4LVis_AllRawSO$gene_outlier_5xMADS)
+table(C4LVis_AllRawSO$umi_outlier_5xMADS, 
+      C4LVis_AllRawSO$gene_outlier_5xMADS)
+```
+```{r}
+C4LVis_AllRawSO_FiltOutliers <- subset(C4LVis_AllRawSO, 
+                                       subset = umi_outlier_5xMADS == "FALSE" & gene_outlier_5xMADS == "FALSE")
+```
+
+```{r}
+ncol(C4LVis_AllRawSO_FiltOutliers)
+```
+
+```{r}
+validObject(C4LVis_AllRawSO_FiltOutliers, complete = TRUE)
+```
+
+
+---
+
+## Saving Objects
+
+```{r, eval=FALSE}
+save(C4LVis_AllRawSO, file = paste0(project_dir, "varR/mergedSO/C4LVis_AllRawSO.rdata"))
+save(C4LVis_AllRawSO_FiltOutliers, file = paste0(project_dir, "varR/mergedSO/C4LVis_AllRawSO_FiltOutliers.rdata"))
+```
+
+
+
+
+
+---
+
+<details>
+
+  <summary>**SessionInfo**</summary>
+  
+```{r, echo=FALSE}
+sessionInfo()
+```
+
+</details>
+    
+
+
+
+
+
+
+
+

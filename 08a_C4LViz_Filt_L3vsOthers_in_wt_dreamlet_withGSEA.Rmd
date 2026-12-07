@@ -1,0 +1,1068 @@
+---
+title: "C4L Visium All LABS MERGED **filtered** SO > Testing dreamlet: L3 vs others(-L6) in wt"
+author: "S__M"
+date: "LastCompiled: `r format(Sys.time(), '%d %B, %Y')`"
+output: 
+  html_document:
+    code_folding: show
+    theme: cosmo
+---
+
+```{r setup, include=FALSE}
+# chunk options
+knitr::opts_chunk$set(comment = "", warning = F, message = F)
+# loading required libraries  
+library(Seurat)
+library(dreamlet)  
+library(muscat)
+library(zenith)
+library(scater)
+library(edgeR)
+
+library(dplyr)
+library(ggplot2)
+library(UpSetR)
+library(cowplot)
+library(RColorBrewer)
+library(viridis)
+library(patchwork)
+library(reshape2)
+library(ggalluvial)
+library(ggrepel)
+library(pheatmap)
+library(GGally)
+
+library(clusterProfiler)
+library(org.Mm.eg.db)
+library(msigdbr)
+```
+
+---
+
+**Why/How L3 is different from other Labs**
+
+---
+
+```{r setting colors, echo=F}
+# Setting colors
+# labs
+lab_cols <- brewer.pal(n=6, name = "Paired")
+names(lab_cols) <- paste0("L",1:6)
+
+# genotype
+genot_cols <- c("wt" = "deeppink1", 
+                "5xFAD" = "dodgerblue1")
+
+# batch
+batch_cols <- c("b1" = "sienna1", 
+                "b2" = "peachpuff2")
+
+# outliers
+outlier_cols <- c("FALSE" = "grey80","TRUE" = "grey10")
+
+# tested factors
+factor_cols <- c("batch" = "steelblue4", 
+                 "lab" = "slategray2", 
+                 "mouseId" = "coral1", 
+                 "Genotype" = "darkseagreen", 
+                 "Residuals" = "grey90")
+```
+
+## Loading Seurat Object containing all filtered samples
+
+```{r setting directory}
+project_dir <- "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/"
+var_dir <- paste0(project_dir, "varR/mergedSO/")
+```
+
+```{r load so, eval = T}
+load(file = paste0(var_dir, "C4LVis_AllRawSO_FiltOutliers", ".Rdata"))
+```
+
+```{r, eval = F}
+# collapsing sample matrices into a unique matrix
+C4LVis_AllRawSO_FiltOutliers <- JoinLayers(object = C4LVis_AllRawSO_FiltOutliers, assay = "Spatial")
+```
+
+## Subsetting dataset to *wild type* only and removing L3
+
+Doing so we remove 2 sources of variation : 
+
++ The genotype
+
++ The batch (all wt are from batch 2)
+
+Additionally, we get rid of the L6 variation which will be assessed in a separate analysis
+
+```{r, message=FALSE, warning=FALSE}
+C4LVis_AllRawSO_FiltOutliers_wt_minusL6 <- subset(C4LVis_AllRawSO_FiltOutliers,
+                                                  subset = genotype == "wt" & 
+                                                    lab != "L6")
+C4LVis_AllRawSO_FiltOutliers_wt_minusL6@meta.data <- droplevels(C4LVis_AllRawSO_FiltOutliers_wt_minusL6@meta.data)
+table(C4LVis_AllRawSO_FiltOutliers_wt_minusL6$lab)      
+table(C4LVis_AllRawSO_FiltOutliers_wt_minusL6$genotype)
+```
+
+---
+
+## Aggregate to pseudobulk per **lab.mouseId**
+
+```{r}
+C4LVis_AllRawSO_FiltOutliers_wt_minusL6$mouseId <- paste0("m", C4LVis_AllRawSO_FiltOutliers_wt_minusL6$mouseId)
+C4LVis_AllRawSO_FiltOutliers_wt_minusL6$lab.mouseId <- paste(
+  C4LVis_AllRawSO_FiltOutliers_wt_minusL6$lab,
+  C4LVis_AllRawSO_FiltOutliers_wt_minusL6$mouseId,
+  sep = "."
+)
+
+C4L_AllAggr <- Seurat::AggregateExpression(object = C4LVis_AllRawSO_FiltOutliers_wt_minusL6, 
+                                           assays = "Spatial", 
+                                           return.seurat = T,
+                                           group.by = "lab.mouseId")
+```
+
+### Extract raw counts expression matrix
+
+```{r}
+pb_counts <- GetAssayData(
+  object = C4L_AllAggr,
+  assay = "Spatial",
+  layer = "counts"
+)
+```
+
+```{r}
+pb_counts[1:5,1:5]
+```
+
+
+
+---
+
+## Rebuild metadata from the pseudobulk column names
+
+```{r}
+## ---------------------------------------------------------------
+## 1. Rebuild metadata from the pseudobulk column names
+## ---------------------------------------------------------------
+meta <- data.frame(sample = colnames(pb_counts))
+parsed <- do.call(rbind, strsplit(meta$sample, ".", fixed = T))
+colnames(parsed) <- c("lab", "mouseId")
+meta <- cbind(meta, as.data.frame(parsed, stringsAsFactors = FALSE))
+
+meta$lab       <- factor(meta$lab)
+meta$mouseId   <- factor(meta$mouseId)
+rownames(meta) <- meta$sample
+
+all(colnames(pb_counts) == rownames(meta))  # sanity check order matches
+```
+
+```{r, fig.width=12, fig.height=6}
+seqdepth <- data.frame(
+  "sample" = colnames(pb_counts),
+  "totalUMI" = colSums2(pb_counts)
+)
+seqdepth <- cbind(
+  parsed,
+  seqdepth
+)
+# colnames(seqdepth)[1:2] <- c("lab", "mouseId")
+```
+
+```{r, fig.align='center'}
+ggplot(data = seqdepth,
+       aes(x = mouseId, y = totalUMI, fill = lab))+
+  geom_bar(stat = "identity")+
+  theme_linedraw()+
+  theme(axis.text = element_text(face = "bold"), 
+        axis.title = element_text(face = "bold", size = 12),
+        strip.text = element_text(size = 14, face = "bold"))+
+  scale_fill_manual(values = lab_cols)+
+  facet_wrap(~lab, ncol = length(unique(seqdepth$lab)), scale = "free_x")+
+  RotatedAxis()
+```
+
+L3's samples are wildly inconsistent compared to the other four labs. L1, L2, L4, and L5 all cluster fairly tightly (roughly 2–7×10⁷ UMIs per mouse, with normal biological variation between individuals). L3, by contrast, has two samples with very low depth (~4×10⁶ and ~1.3×10⁷) and one sample with depth almost double any other sample in the whole dataset (~8×10⁷). That's not "a bit different" — it's a >15-fold range within a single lab, which is a strong sign of a technical/library-prep or sequencing batch issue specific to L3, not biological variability between mice.
+
+```{r}
+seqdepth |> 
+  ggplot(aes(lab, totalUMI, label = mouseId))+
+  geom_jitter(h=0, w=.25, size = 5, shape = 21, aes(fill = lab))+
+  geom_boxplot(outliers = F, fill = NA)+
+  geom_text_repel()+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"))+
+  scale_fill_manual(values = lab_cols)+
+  guides(fill = "none")
+```
+
+```{r}
+seq_depth_enh <- C4LVis_AllRawSO_FiltOutliers_wt_minusL6@meta.data |> 
+  group_by(lab, mouseId) |> 
+  summarise(
+    nb_spot = n(),
+    total_umi = sum(nCount_Spatial),
+    total_umi_per_spot = total_umi / nb_spot
+  )
+```
+
+```{r}
+seq_depth_enh |> 
+  ggplot(aes(lab, total_umi_per_spot, label = mouseId))+
+  geom_jitter(h=0, w=.25, size = 5, shape = 21, aes(fill = lab))+
+  geom_boxplot(outliers = F, fill = NA)+
+  geom_text_repel(box.padding = .5)+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"))+
+  scale_fill_manual(values = lab_cols)+
+  guides(fill = "none")
+```
+
+```{r}
+seq_depth_enh |> 
+  ggplot(aes(mouseId, total_umi_per_spot))+
+  geom_point(size = 5, shape = 21, aes(fill = lab),alpha = 2/3)+
+  geom_boxplot(outliers = F, fill = NA)+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"))+
+  scale_fill_manual(values = lab_cols)+
+  guides(fill = "none")
+```
+
+### Filter lowly expressed genes
+
+```{r}
+## -------------------------------------------------------------------------
+## 2. Filter to reasonably expressed genes before fitting per-gene models
+##    (variance partitioning on near-zero genes is noisy and uninformative)
+## -------------------------------------------------------------------------
+rs <- rowSums(pb_counts)
+keep <- rs > ncol(pb_counts) * ncol(pb_counts)
+# table(keep)
+expr <- pb_counts[keep, ]
+message(sprintf("Kept %d / %d genes for variance partitioning", sum(keep), nrow(pb_counts)))
+```
+
+---
+
+> **10 most expressed genes**
+
+```{r}
+head(sort(rs, decreasing = T),10)
+```
+
+
+```{r}
+highExp <- as.data.frame(pb_counts[names(head(sort(rs, decreasing = T),10)),])
+highExp$gene <- rownames(highExp)
+highExp_l <- melt(highExp, variable.name = "lab.mouseId")
+highExp_l$gene <- factor(highExp_l$gene, levels = names(head(sort(rs, decreasing = T),10)))
+highExp_l$lab <- sapply(highExp_l$lab.mouseId, function(x){
+  unlist(strsplit(x = as.character(x), split = ".", fixed = T))[1]
+})
+highExp_l$mouseId <- sapply(highExp_l$lab.mouseId, function(x){
+  unlist(strsplit(x = as.character(x), split = ".", fixed = T))[2]
+})
+```
+
+```{r, fig.width=12, fig.height=5}
+ggplot(highExp_l,
+       aes(x = lab, y = value))+
+  geom_boxplot(width = .2, aes(colour = lab), outliers = F)+
+  geom_jitter(height = 0, aes(color = lab, shape = mouseId))+
+  scale_color_manual(values = lab_cols)+
+  theme_linedraw()+
+  theme(axis.text = element_text(face = "bold"), 
+        axis.title = element_text(face = "bold", size = 12),
+        strip.text = element_text(size = 14, face = "bold.italic"))+
+  facet_wrap(~gene, ncol = 10, scale = "free_x")+
+  guides(colour = "none")
+```
+
+```{r, fig.width=12, fig.height=5}
+ggplot(highExp_l,
+       aes(x = lab, y = value))+
+  geom_boxplot(width = .2, aes(colour = lab), outliers = F)+
+  # geom_jitter(height = 0, aes(color = lab, shape = mouseId))+
+  scale_color_manual(values = lab_cols)+
+  theme_linedraw()+
+  theme(axis.text = element_text(face = "bold"), 
+        axis.title = element_text(face = "bold", size = 12),
+        strip.text = element_text(size = 14, face = "bold.italic"))+
+  facet_wrap(~gene, ncol = 10, scale = "free_x")+
+  guides(colour = "none")
+```
+
+
+> **10 most higly expressed per lab**
+
+```{r}
+highExp_perLab <- sapply(unique(C4LVis_AllRawSO_FiltOutliers_wt_minusL6$lab), 
+                         function(l){
+                           selcol <- grep(pattern = l, colnames(pb_counts), fixed = T)
+                           rs_tmp <- rowSums2(pb_counts[,selcol])
+                           return(head(sort(rs_tmp, decreasing = T), 20))
+                         }, simplify = F)
+```
+
+```{r}
+highExp_perLab_df <- stack(unlist(highExp_perLab))
+parsed <- do.call(rbind,
+                  strsplit(x = as.character(highExp_perLab_df$ind), split = ".", fixed = T)
+                  )
+colnames(parsed) <- c("lab", "gene")
+highExp_perLab_df <- cbind(parsed, highExp_perLab_df)
+```
+
+
+```{r, fig.width=12, fig.height=6}
+ggplot(data = highExp_perLab_df,
+       aes(x = gene, y = values, colour = lab))+
+  geom_jitter(height = 0)+
+  facet_wrap(~gene, scale = "free_x", ncol = length(unique(highExp_perLab_df$gene)))+
+  scale_color_manual(values = lab_cols)+
+  theme_linedraw()+
+  theme(strip.background = element_blank(),
+        strip.text = element_blank(),
+        legend.position = "bottom")+
+  RotatedAxis()
+```
+
+> **10 less expressed genes**
+
+```{r}
+head(sort(rs[keep], decreasing = F),10)
+```
+
+
+---
+
+## General Visualization
+
+### Scatter plot of sample pseudobulks on raw count matrix
+
+```{r, fig.width=14, fig.height=14, warning=FALSE, message=FALSE}
+m <- ggpairs(
+  data = pb_counts,
+  lower = list(continuous = wrap("points", size = .1, alpha = .5)),
+  diag = list(continuous = "blankDiag"),
+  upper = list(continuous = wrap('cor', size = 3, color = "black", method = "spearman")))+
+  theme_linedraw()+
+  theme(strip.text = element_text(size = 8, face = "bold"),
+        panel.grid = element_blank(),)
+for(i in 2:m$nrow){
+  for(j in 1:(i-1)){
+    m[i,j] <- m[i,j] + geom_abline(slope = 1, linetype = "dashed", color = "firebrick1")
+  }
+}
+print(m)
+```
+
+### Scatter plot of sample pseudobulks on log(cpm(count matrix))
+
+```{r, fig.width=14, fig.height=14, warning=FALSE, message=FALSE}
+m <- ggpairs(
+  data = edgeR::cpm(y = pb_counts, log = TRUE, prior.count = 1),
+  lower = list(continuous = wrap("points", size = .1, alpha = .5)),
+  diag = list(continuous = "blankDiag"),
+  upper = list(continuous = wrap('cor', size = 3, color = "black", method = "spearman")))+
+  theme_linedraw()+
+  theme(strip.text = element_text(size = 8, face = "bold"),
+        panel.grid = element_blank(),)
+for(i in 2:m$nrow){
+  for(j in 1:(i-1)){
+    m[i,j] <- m[i,j] + geom_abline(slope = 1, linetype = "dashed", color = "firebrick1")
+  }
+}
+print(m)
+```
+
+```{r, fig.width=12, fig.height=12}
+# create heatmap showing sample-sample correlation
+sampleDists = dist(t(edgeR::cpm(y = pb_counts, log = TRUE, prior.count = 1)))
+sampleDistMatrix = as.matrix(sampleDists)
+# rownames(sampleDistMatrix) = paste(vsd$DONOR, vsd$STIMULUS, sep="-")
+# colnames(sampleDistMatrix) = NULL
+colors = colorRampPalette(rev(brewer.pal(9, "Greens")))(255)
+pheatmap(sampleDistMatrix,
+         clustering_distance_rows=sampleDists,
+         clustering_distance_cols=sampleDists,
+         col=colors,
+         cellwidth = 15, cellheight = 15)
+```
+
+---
+
+## Differential gene expression analysis between L3 and the other labs (minus L6)
+
+### Fit the mixed model per gene
+
+```{r}
+colnames(model.matrix(~ 0 + lab, meta))
+```
+
+
+```{r, eval=T}
+## ---------------------------------------------------------------
+## 3. Fit the mixed model per gene:
+##    mouseId as random effects, and lab as fixed effect
+## ---------------------------------------------------------------
+form <- ~ 0 + lab + (1 | mouseId)
+
+L <- makeContrastsDream(form, meta,
+    contrasts = c(L3_vs_rest = "labL3 - (labL1 + labL2 + labL4 + labL5)/4")
+)
+```
+
+```{r, eval=FALSE}
+# raw counts -> DGEList -> filter -> calcNormFactors as usual
+dge <- DGEList(expr)
+dge <- calcNormFactors(dge)
+
+# use voomWithDreamWeights instead of voom()
+vobjDream <- voomWithDreamWeights(dge, form, meta)
+```
+
+```{r, eval=FALSE}
+saveRDS(vobjDream, file = "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/varR/L3vsOthers/L3vsOthers_vobjDream.RDS")
+```
+
+```{r}
+vobjDream <- readRDS(file = "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/varR/L3vsOthers/L3vsOthers_vobjDream.RDS")
+```
+
+
+```{r, fig.align='center'}
+voom_df <- data.frame("x" = vobjDream$voom.xy$x,
+                      "y" = vobjDream$voom.xy$y)
+ggplot(voom_df, aes(x, y))+
+  geom_point(size = .5)+
+  xlab(vobjDream$voom.xy$xlab)+
+  ylab(vobjDream$voom.xy$ylab)+
+  ggtitle("mean-variance trend")+
+  theme(plot.title = element_text(hjust = .5))+
+  geom_smooth(colour = "red")+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        plot.title = element_text(face = "bold", hjust = .5),
+        axis.title = element_text(face = "bold"),
+        axis.text = element_text(face = "bold"))
+```
+
+This is the standard voom-style trend (sqrt(SD) vs. log-count size) used to model count-dependent variance before fitting the DE model. The shape itself looks normal — variance decreases as expression increases, as expected. This plot isn't diagnostic of the L3 problem per se; it's just confirming the variance model used in the DE pipeline is reasonable. Its relevance here is that genes with low counts have disproportionately high variance/uncertainty, which matters a lot given how uneven L3's depth is (some L3 samples are essentially "low count" samples relative to the rest of the dataset).
+
+```{r, eval=FALSE}
+# Fit linear mixed model for differential expression and preform hypothesis test on fixed effects as specified in the contrast matrix L
+fitmm <- dream(exprObj = vobjDream,
+               formula = form, 
+               data = meta, 
+               L = L)
+```
+
+```{r, eval=FALSE}
+saveRDS(fitmm, file = "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/varR/L3vsOthers/L3vsOthers_fitmm.RDS")
+```
+
+```{r}
+fitmm <- readRDS(file = "/Users/smella/Documents/Projets/C4L_Visium_CLEAN/varR/L3vsOthers/L3vsOthers_fitmm.RDS")
+```
+
+---
+
+## Results
+
+
+```{r}
+res <- topTable(fitmm, coef = "L3_vs_rest", number = Inf)
+```
+
+```{r, eval=FALSE}
+#saving results as csv
+write.csv2(res, file = "~/Documents/Projets/C4L_Visium_CLEAN/output/table/deg_L3vsOthers_inWT_withDreamlet.csv",
+           quote = F)
+```
+
+```{r}
+res |> 
+  filter(adj.P.Val <= 0.05) |> 
+  summarise(
+    min_adj_pval = min(adj.P.Val),
+    max_up_logFC = max(logFC),
+    max_dn_logFC = min(logFC)
+  )
+```
+
+```{r}
+res$gene <- rownames(res)
+res$dir <- ifelse(res$adj.P.Val<=.05 & res$logFC>1, "UP",
+                  ifelse(res$adj.P.Val <= .05 & res$logFC < -1, "DN", "not_de"))
+```
+
+```{r}
+table(res$dir)
+```
+
+```{r}
+simplify2array(tapply(res$logFC, res$dir, summary))
+simplify2array(tapply(res$adj.P.Val, res$dir, summary))
+```
+
+
+### 10 first UP and DN genes (ordered by logFC)
+
+```{r}
+knitr::kable(head(res[order(res$logFC, decreasing = T),]))
+knitr::kable(tail(res[order(res$logFC, decreasing = T),]))
+```
+
+### 10 first UP and DN genes (ordered by t-stat)
+
+```{r}
+knitr::kable(head(res[order(res$t, decreasing = T),]))
+knitr::kable(tail(res[order(res$t, decreasing = T),]))
+```
+
+### Volcano plot
+
+
+```{r, echo=FALSE}
+res_deg <- res[res$dir != "not_de",]
+res_red <- do.call(
+  rbind,
+  sapply(split(res_deg, f = res_deg$dir), 
+         function(tab){
+           tab <- tab[order(tab$adj.P.Val, decreasing = F),]
+           return(head(tab, 20))
+         }, simplify = F)
+)
+```
+
+
+
+
+```{r, fig.width=12, fig.height=12}
+ggplot(res,
+       aes(x = logFC, y = -log10(adj.P.Val)))+
+  geom_point(aes(color = dir))+
+  geom_vline(xintercept = c(-1,1), linetype = "dashed")+
+  geom_hline(yintercept = -log10(0.05), , linetype = "dashed")+
+  scale_color_manual(values = c("UP" = "red1", "DN" = "green3", "not_de" = "grey"))+
+  ggtitle("Volcano plot L3 vs Others (-L6)")+
+  theme_linedraw()+
+  theme(panel.grid = element_blank(),
+        legend.position = "bottom",
+        plot.title = element_text(size = 16, face = "bold", hjust = .5))+
+  geom_text_repel(data = res_red,
+                  aes(label = gene),
+                  box.padding = 0.5,
+                  max.overlaps = Inf,
+                  size = 4)+
+  guides(color = guide_legend(override.aes = list(size = 5)))
+```
+
+### Dotplot with the 25 most UP genes (ordered by adj.P.Val)
+
+```{r, fig.width=12, fig.height=5}
+res_up <- res[res$dir == "UP",]
+DotPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        features = head(res_up$gene[order(res_up$adj.P.Val, decreasing = F)],n = 25),
+        group.by = "lab",
+        cols = c("lightblue1", "firebrick1")
+        )+
+  theme_linedraw()+
+  theme(axis.text = element_text(face = "bold"))+
+  RotatedAxis()
+```
+
+### Dotplot with the 25 most UP genes (ordered by logFC)
+
+```{r, fig.width=12, fig.height=5}
+res_up <- res[res$dir == "UP",]
+DotPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        features = head(res_up$gene[order(res_up$logFC, decreasing = F)],n = 25),
+        group.by = "lab",
+        cols = c("lightblue1", "firebrick1")
+        )+
+  theme_linedraw()+
+  theme(axis.text = element_text(face = "bold"))+
+  RotatedAxis()
+```
+
+### Dotplot with the 25 most DN genes (ordered by adj.P.Val)
+
+```{r, fig.width=12, fig.height=5}
+res_dn <- res[res$dir == "DN",]
+DotPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        features = head(res_dn$gene[order(res_dn$adj.P.Val, decreasing = F)],n = 25),
+        group.by = "lab",
+        cols = c("lightblue1", "firebrick1")
+        )+
+  theme_linedraw()+
+  theme(axis.text = element_text(face = "bold"))+
+  RotatedAxis()
+```
+
+### Dotplot with the 25 most DN genes (ordered by logFC)
+
+```{r, fig.width=12, fig.height=5}
+res_dn <- res[res$dir == "DN",]
+DotPlot(object = C4LVis_AllRawSO_FiltOutliers,
+        features = head(res_dn$gene[order(res_dn$logFC, decreasing = F)],n = 25),
+        group.by = "lab",
+        cols = c("lightblue1", "firebrick1")
+        )+
+  theme_linedraw()+
+  theme(axis.text = element_text(face = "bold"))+
+  RotatedAxis()
+```
+
+### Heatmap with the 50 most UP and 50 most DN genes
+
+```{r}
+UP50_DN50 <- rbind(
+  head(res_up[order(res_up$adj.P.Val, decreasing = F),],50),
+  head(res_dn[order(res_dn$adj.P.Val, decreasing = F),],50)
+)
+```
+
+```{r}
+mat4hm <- ScaleData(GetAssayData(C4L_AllAggr, assay = "Spatial", layer = "data"), 
+                    features = UP50_DN50$gene)
+```
+
+```{r}
+# all.equal(rownames(UP50_DN50), rownames(mat4hm))
+annot_row <- data.frame(row.names = rownames(UP50_DN50),
+                        "dir" = UP50_DN50$dir)
+annot_col <- data.frame(row.names = colnames(mat4hm))
+annot_col$lab <- sapply(rownames(annot_col), function(x){unlist(strsplit(x = as.character(x), split = ".", fixed = T))[1]})
+annot_cols <- list(
+  "lab" = lab_cols,
+  "dir" = c("UP" = "red1", "DN" = "green3")
+ )
+```
+
+
+```{r, fig.width=12, fig.height=24}
+pheatmap(mat4hm,
+         color = viridis(100),
+         cluster_rows = F,
+         annotation_row = annot_row,
+         annotation_col = annot_col,
+         annotation_colors = annot_cols)
+```
+
+
+---
+
+## Expression projected on umap space
+
+```{r, fig.width=12, fig.height=9}
+wrap_plots(lapply(head(UP50_DN50$gene, 4), 
+                  function(f){
+                    FeaturePlot(C4LVis_AllRawSO_FiltOutliers,
+                                features = f,
+                                reduction = "umap", 
+                                min.cutoff = "q10",
+                                cols = c("lightblue1", "orangered2"),
+                                raster = F,
+                                order = T)+
+                      theme_linedraw()+
+                      theme(panel.grid = element_blank(),
+                            plot.title = element_text(face = "bold.italic", size = 16, hjust = .5))+
+                      geom_vline(xintercept = 0, linetype = "dashed", linewidth = .2)+
+                      geom_hline(yintercept = 0, linetype = "dashed", linewidth = .2)
+                  }
+), 
+ncol = 2)
+```
+
+
+```{r, fig.width=12, fig.height=9}
+wrap_plots(lapply(head(UP50_DN50$gene[UP50_DN50$dir == "DN"], 4), 
+                  function(f){
+                    FeaturePlot(C4LVis_AllRawSO_FiltOutliers,
+                                features = f,
+                                reduction = "umap", 
+                                min.cutoff = "q10",
+                                cols = c("lightblue1", "orangered2"),
+                                raster = F,
+                                order = T)+
+                      theme_linedraw()+
+                      theme(panel.grid = element_blank(),
+                            plot.title = element_text(face = "bold.italic", size = 16, hjust = .5))+
+                      geom_vline(xintercept = 0, linetype = "dashed", linewidth = .2)+
+                      geom_hline(yintercept = 0, linetype = "dashed", linewidth = .2)
+                  }
+), 
+ncol = 2)
+```
+
+
+## Expression projected onto histological image
+
+```{r}
+source("~/Documents/Projets/C4L_Visium_CLEAN/functions/my_feature_plot.R")
+```
+
+```{r, fig.width=12, fig.height=12}
+my_feature_plot(so = C4LVis_AllRawSO_FiltOutliers_wt_minusL6, gene = head(UP50_DN50$gene[UP50_DN50$dir == "UP"], 1), midpoint = .1, ncol = 4)
+my_feature_plot(so = C4LVis_AllRawSO_FiltOutliers_wt_minusL6, gene = head(UP50_DN50$gene[UP50_DN50$dir == "DN"], 1), midpoint = 1, ncol = 4)
+```
+
+---
+
+# Functional Analysis
+
+## Gene set analsyis using the full spectrum of differential expression test statistics 
+
+```{r}
+# fetch the GO terms type
+cc.go.gs <- get_GeneOntology("CC", to = "SYMBOL", org = "mmu")
+# Run zenith analysis
+cc.go.gs.res.gsa = zenith_gsa(fitmm, cc.go.gs, 'L3_vs_rest', progressbar=T )
+```
+
+```{r, fig.align='center', fig.width=12, fig.height=8}
+# plot the results
+zenith::plotZenithResults(cc.go.gs.res.gsa, ntop = 10, nbottom = 10)+
+  ggtitle("gsa on CC GO terms")+
+  theme(axis.text = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5))
+```
+
+```{r}
+# fetch the GO terms type
+bp.go.gs <- get_GeneOntology("BP", to = "SYMBOL", org = "mmu")
+# Run zenith analysis
+bp.go.gs.res.gsa = zenith_gsa(fitmm, bp.go.gs, 'L3_vs_rest', progressbar=T )
+```
+
+```{r, fig.align='center', fig.width=12, fig.height=8}
+zenith::plotZenithResults(bp.go.gs.res.gsa, ntop = 10, nbottom = 10)+
+  ggtitle("gsa on BP GO terms")+
+  theme(axis.text = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5))
+```
+
+```{r}
+# fetch the GO terms type
+mf.go.gs <- get_GeneOntology("MF", to = "SYMBOL", org = "mmu")
+# Run zenith analysis
+mf.go.gs.res.gsa = zenith_gsa(fitmm, mf.go.gs, 'L3_vs_rest', progressbar=T )
+```
+
+```{r, fig.align='center', fig.width=12, fig.height=8}
+zenith::plotZenithResults(mf.go.gs.res.gsa, ntop = 10, nbottom = 10)+
+  ggtitle("gsa on BP GO terms")+
+  theme(axis.text = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", hjust = .5))
+```
+
+---
+
+
+## Clusterprofiler on UP genes
+
+```{r}
+BP.L3_UP_ego <- enrichGO(gene = res$gene[res$dir == "UP"],
+                         keyType = "SYMBOL",
+                         OrgDb = org.Mm.eg.db,
+                         universe = res$gene,
+                         minGSSize = 5,
+                         ont = "BP",
+                         pAdjustMethod = "BH",
+                         pvalueCutoff = .05,
+                         qvalueCutoff = .2,
+                         readable = TRUE)
+```
+
+```{r, fig.width=12, fig.height=7}
+dotplot(BP.L3_UP_ego)+
+  ggtitle("BP.L3_UP_ego")+
+  theme(plot.title = element_text(face = "bold", hjust = .5),
+        axis.title = element_text(face = "bold"),
+        axis.text = element_text(face = "bold"))
+```
+
+
+```{r}
+MF.L3_UP_ego <- enrichGO(gene = res$gene[res$dir == "UP"],
+                         keyType = "SYMBOL",
+                         OrgDb = org.Mm.eg.db,
+                         universe = res$gene,
+                         minGSSize = 5,
+                         ont = "MF",
+                         pAdjustMethod = "BH",
+                         pvalueCutoff = .05,
+                         qvalueCutoff = .2,
+                         readable = TRUE)
+```
+
+```{r, fig.width=12, fig.height=7}
+dotplot(MF.L3_UP_ego)+
+  ggtitle("MF.L3_UP_ego")+
+  theme(plot.title = element_text(face = "bold", hjust = .5),
+        axis.title = element_text(face = "bold"),
+        axis.text = element_text(face = "bold"))
+```
+
+
+```{r}
+BP.L3_DN_ego <- enrichGO(gene = res$gene[res$dir == "DN"],
+                         keyType = "SYMBOL",
+                         OrgDb = org.Mm.eg.db,
+                         universe = res$gene,
+                         minGSSize = 5,
+                         ont = "BP",
+                         pAdjustMethod = "BH",
+                         pvalueCutoff = .05,
+                         qvalueCutoff = .2,
+                         readable = TRUE)
+```
+
+
+```{r, fig.width=12, fig.height=7}
+dotplot(BP.L3_DN_ego)+
+  ggtitle("BP.L3_DN_ego")+
+  theme(plot.title = element_text(face = "bold", hjust = .5),
+        axis.title = element_text(face = "bold"),
+        axis.text = element_text(face = "bold"))
+```
+
+
+
+```{r}
+MF.L3_DN_ego <- enrichGO(gene = res$gene[res$dir == "DN"],
+                         keyType = "SYMBOL",
+                         OrgDb = org.Mm.eg.db,
+                         universe = res$gene,
+                         minGSSize = 5,
+                         ont = "MF",
+                         pAdjustMethod = "BH",
+                         pvalueCutoff = .05,
+                         qvalueCutoff = .2,
+                         readable = TRUE)
+```
+
+
+```{r, fig.width=12, fig.height=7}
+dotplot(MF.L3_DN_ego)+
+  ggtitle("MF.L3_DN_ego")+
+  theme(plot.title = element_text(face = "bold", hjust = .5),
+        axis.title = element_text(face = "bold"),
+        axis.text = element_text(face = "bold"))
+```
+
+---
+
+GSEA Analysis
+
+```{r}
+msigdb_H_mm <-  msigdbr(species = "Mus musculus",
+                        collection = "H") |> 
+  dplyr::select(gs_name, gene_symbol)
+```
+
+```{r}
+gene2GSEA <- res |> 
+  dplyr::arrange(desc(t)) |> 
+  dplyr::select(gene, t) |> 
+  tibble::deframe()
+
+gsea_H_res <- GSEA(geneList = gene2GSEA,
+                 TERM2GENE = msigdb_H_mm)
+```
+
+```{r, fig.width=12, fig.height=8}
+dotplot(gsea_H_res, 
+        showCategory = 20, 
+        x="NES")+
+  theme(text = element_text(face = "bold"))
+```
+
+
+
+```{r}
+go_Res <- gseGO(gene2GSEA, 
+                ont = "BP",
+                OrgDb = org.Mm.eg.db, 
+                keyType = "SYMBOL")
+```
+
+```{r, fig.width=12, fig.height=12}
+dotplot(go_Res, 
+        showCategory = 20, 
+        x="NES")+
+  theme(text = element_text(face = "bold"))
+```
+
+
+```{r, fig.width=12, fig.height=12}
+dotplot(go_Res, 
+        showCategory = 20)+
+  theme(text = element_text(face = "bold"))
+```
+
+---
+
+```{r}
+count_mat <- as.data.frame(GetAssayData(C4L_AllAggr, assay = "Spatial", layer = "counts")) |> 
+  tibble::rownames_to_column(var = "gene") |> 
+  mutate("up_in_L3" = gene %in% res$gene[res$dir == "UP"],
+         "dn_in_L3" = gene %in% res$gene[res$dir == "DN"]) |> 
+  tidyr::pivot_longer(cols = starts_with("L"),
+                      names_to = "lab.mouseId",
+                      values_drop_na = TRUE)
+count_mat$lab <- sapply(count_mat$lab.mouseId, 
+                       function(x){
+                         unlist(strsplit(x = as.character(x), split = ".", fixed = T))[1]
+                       })
+count_mat$dir <- ifelse(count_mat$up_in_L3, "UP",
+                        ifelse(count_mat$dn_in_L3, "DN", "not_de"))
+```
+
+```{r, fig.width=12, fig.height=6}
+ggplot(count_mat,
+       aes(x = lab.mouseId, y = value))+
+  # geom_jitter(height = 0, width = .1, size = .1,
+  #             aes(color = up_in_L6))+
+  geom_boxplot(width = .5, 
+               outliers = F,
+               aes(color = dir))+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"))+
+  scale_y_log10()+
+  RotatedAxis()+
+  facet_wrap(~lab, scale = "free_x", ncol = 6)+
+  scale_color_manual(values = c("UP" = "red1", "DN" = "green3", "not_de" = "grey"))
+```
+
+### MA-plot (log2FC vs mean expression)
+
+```{r, fig.align='center'}
+ggplot(res,
+       aes(x = AveExpr, y = logFC))+
+  geom_point(aes(colour = dir), size = .2)+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"),
+        panel.grid = element_blank(),
+        plot.title = element_text(size = 16, hjust = .5))+
+  scale_color_manual(values = c("UP" = "red1", "DN" = "green3", "not_de" = "grey"))+
+  stat_smooth(se = F)+
+  geom_hline(yintercept = 0, linetype = "dashed")+
+  guides(colour = guide_legend(override.aes = list(size = 5)))+
+  labs(title = "MA-plot L3 vs others (-L6)")
+```
+
+An expression-dependent directionality flip (up at low expression, down at mid/high expression) is a classic fingerprint of a library size / composition normalization problem, not a wavy noise pattern. Here's the mechanism:   
+• If L3 samples have wildly different total UMI counts (which graph 1 confirms — one sample nearly double the highest sample in any other lab, others far lower), standard normalization (e.g., CPM-style scaling by total counts) can overcorrect.   
+• If a handful of very highly expressed genes take up a disproportionate share of reads in L3 (or vice versa), it shifts the denominator used to normalize everything else, which can systematically inflate low-expression genes' relative abundance (appearing UP) while deflating mid/high-expression genes (appearing DN) — exactly the flip you're describing.     
+• This is a compositional artifact, not biology: it happens because normalization assumes total RNA content/composition is similar across samples, and L3's extreme depth variability breaks that assumption.
+
+```{r}
+# Binned contingency test
+res <- res  |> 
+  mutate(expr_bin = ntile(AveExpr, 4))
+```
+
+```{r, fig.align='center'}
+ggplot(res,
+       aes(x = dir, y = AveExpr))+
+  geom_jitter(width = .2, size = .1, aes(colour = as.factor(expr_bin)))+
+  geom_violin(fill = NA)+
+  geom_boxplot(fill = NA, outliers = F, width = .05)+
+  scale_color_brewer(palette = "Reds")+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"))
+```
+
+```{r, fig.width=12, fig.height=4}
+ggplot(res,
+       aes(x = AveExpr, y = logFC))+
+  geom_point(aes(colour = dir), size = .2)+
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"),
+        panel.grid = element_blank(),
+        plot.title = element_text(size = 16, hjust = .5))+
+  scale_color_manual(values = c("UP" = "red1", "DN" = "green3", "not_de" = "grey"))+
+  stat_smooth(se = F)+
+  geom_hline(yintercept = 0, linetype = "dashed")+
+  guides(colour = guide_legend(override.aes = list(size = 5)))+
+  labs(title = "MA-plot L3 vs others (-L6)")+
+  facet_wrap(~expr_bin, ncol = 4, scale = "free_x")
+```
+
+---
+
+
+```{r}
+res_binned <- res %>%
+  mutate(expr_bin = ntile(AveExpr, 10)) %>%   # 10 = deciles; use 20 for finer bins
+  group_by(expr_bin) %>%
+  mutate(bin_mid = mean(AveExpr)) %>%
+  ungroup()
+
+bin_summary <- res_binned %>%
+  group_by(expr_bin, bin_mid) %>%
+  summarise(
+    n_total   = n(),
+    n_up      = sum(dir == "UP"),
+    n_dn      = sum(dir == "DN"),
+    n_not_de  = sum(dir == "not_de"),
+    prop_up   = n_up / n_total,
+    prop_dn   = n_dn / n_total,
+    .groups = "drop"
+  )
+# Visualize: proportion of UP vs DN genes across expression bins
+bin_long <- bin_summary %>%
+  dplyr::select(bin_mid, prop_up, prop_dn) %>%
+  tidyr::pivot_longer(cols = c(prop_up, prop_dn),
+                       names_to = "direction", values_to = "proportion")
+
+ggplot(bin_long, aes(x = bin_mid, y = proportion, color = direction)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  scale_color_manual(values = c(prop_up = "red1", prop_dn = "green3"),
+                      # labels = c("UP", "DN")
+                     ) +
+  labs(x = "AveExpr (bin midpoint)", y = "Proportion of genes",
+       title = "Proportion of UP/DN calls across expression bins",
+       color = "Direction") +
+  theme_linedraw()+
+  theme(text = element_text(face = "bold"),
+        plot.title = element_text(hjust = .5))
+```
+
+
+
+---
+
+```{r}
+# Quantitative check: correlation of logFC with mean expression
+cor.test(res$AveExpr, res$logFC, method = "spearman")
+```
+
+---
+
+
+---
+
+<details>
+
+  <summary>**SessionInfo**</summary>
+  
+```{r, echo=FALSE}
+sessionInfo()
+```
+
+</details>
+    
+
+
+
+
+
+
+
+
